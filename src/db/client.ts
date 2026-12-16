@@ -5,7 +5,7 @@ import path from 'node:path';
 import { sql, type ExtractTablesWithRelations } from 'drizzle-orm';
 import type { PgDatabase, PgQueryResultHKT, PgTransaction } from 'drizzle-orm/pg-core';
 import { appSecretSource, setAppSecret } from '@/lib/crypto';
-import { NestedScopeError } from '@/lib/errors';
+import { NestedScopeError, errorMessage } from '@/lib/errors';
 import { runMigrations, type RawSql } from './migrate';
 import * as schema from './schema';
 
@@ -187,12 +187,52 @@ export async function closeEngine(): Promise<void> {
 
 /* ───────────── scopes ───────────── */
 
-type Scope = { kind: 'workspace'; workspaceId: string; tx: Tx } | { kind: 'system'; tx: Tx };
+type AfterCommit = () => void | Promise<void>;
+
+type ScopeTarget = { kind: 'workspace'; workspaceId: string; tx: Tx } | { kind: 'system'; tx: Tx };
+
+type Scope = ScopeTarget & {
+  /** Work that must only happen once this transaction is durable (see `afterCommit`). */
+  afterCommit: AfterCommit[];
+};
 
 const scopeStore = new AsyncLocalStorage<Scope>();
 
 function describe(scope: Scope): string {
   return scope.kind === 'system' ? 'system' : `workspace(${scope.workspaceId})`;
+}
+
+/** Open the outermost transaction of a scope and, once it has committed, run what it deferred. */
+async function runScope<T>(
+  engine: Engine,
+  open: (tx: Tx) => Promise<ScopeTarget>,
+  fn: (tx: Tx) => Promise<T>,
+): Promise<T> {
+  const deferred: AfterCommit[] = [];
+  const result = await engine.db.transaction(async (tx) => {
+    const scope: Scope = { ...(await open(tx as Tx)), afterCommit: deferred };
+    return scopeStore.run(scope, () => fn(tx as Tx));
+  });
+  for (const task of deferred) {
+    try {
+      await task();
+    } catch (error) {
+      // The transaction stands whatever happens here, so its caller must not see a failure.
+      console.error('[db] a step deferred until after commit failed:', errorMessage(error));
+    }
+  }
+  return result;
+}
+
+/**
+ * Run `task` once the transaction open on this call chain has committed, and not at all if it
+ * rolls back. With no transaction open it runs at once. For effects a rollback cannot undo
+ * (deleting stored bytes): inside a re-entrant scope "my part is done" is not "it is durable".
+ */
+export async function afterCommit(task: AfterCommit): Promise<void> {
+  const scope = scopeStore.getStore();
+  if (scope) scope.afterCommit.push(task);
+  else await task();
 }
 
 /**
@@ -208,11 +248,15 @@ export async function withWorkspace<T>(workspaceId: string, fn: (tx: Tx) => Prom
     throw new NestedScopeError(describe(current), `workspace(${workspaceId})`);
   }
   const engine = await getEngine();
-  return engine.db.transaction(async (tx) => {
-    await tx.execute(sql`select set_config('app.workspace_id', ${workspaceId}, true)`);
-    if (engine.rlsMode === 'role') await tx.execute(sql`set local role studio_app`);
-    return scopeStore.run({ kind: 'workspace', workspaceId, tx: tx as Tx }, () => fn(tx as Tx));
-  });
+  return runScope(
+    engine,
+    async (tx) => {
+      await tx.execute(sql`select set_config('app.workspace_id', ${workspaceId}, true)`);
+      if (engine.rlsMode === 'role') await tx.execute(sql`set local role studio_app`);
+      return { kind: 'workspace', workspaceId, tx };
+    },
+    fn,
+  );
 }
 
 /**
@@ -227,7 +271,7 @@ export async function withSystem<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
     throw new NestedScopeError(describe(current), 'system');
   }
   const engine = await getEngine();
-  return engine.db.transaction(async (tx) => scopeStore.run({ kind: 'system', tx: tx as Tx }, () => fn(tx as Tx)));
+  return runScope(engine, async (tx) => ({ kind: 'system', tx }), fn);
 }
 
 /** The scope currently open on this async call chain, if any. */

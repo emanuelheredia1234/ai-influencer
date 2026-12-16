@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
-import { withSystem, withWorkspace } from '@/db/client';
+import { afterCommit, withSystem, withWorkspace } from '@/db/client';
 import { products, users, workspaces } from '@/db/schema';
 import { DEFAULT_WORKSPACE_SETTINGS } from '@/db/types';
 import { NestedScopeError } from '@/lib/errors';
@@ -81,6 +81,47 @@ function suite(label: string, postgres: boolean) {
       ).rejects.toThrow('boom');
       const rows = await withWorkspace('ws_a', (tx) => tx.select().from(products).where(eq(products.id, 'prod_tmp')));
       expect(rows).toEqual([]);
+    });
+
+    it('runs deferred work after the outermost commit, and not at all after a rollback', async () => {
+      const seen: string[] = [];
+      await withWorkspace('ws_a', async () => {
+        // Deferred from a re-entrant inner scope: "my part is done" is not "it is durable".
+        await withWorkspace('ws_a', async () => {
+          await afterCommit(() => void seen.push('inner'));
+        });
+        await afterCommit(async () => {
+          // The transaction is over: a new scope can be opened from here.
+          const rows = await withSystem((tx) => tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, 'ws_a')));
+          seen.push(`outer:${rows.length}`);
+        });
+        expect(seen).toEqual([]);
+      });
+      expect(seen).toEqual(['inner', 'outer:1']);
+
+      await expect(
+        withSystem(async () => {
+          await afterCommit(() => void seen.push('rolled back'));
+          throw new Error('boom');
+        }),
+      ).rejects.toThrow('boom');
+      expect(seen).toEqual(['inner', 'outer:1']);
+
+      // With no transaction open there is nothing to wait for.
+      await afterCommit(() => void seen.push('at once'));
+      expect(seen).toEqual(['inner', 'outer:1', 'at once']);
+
+      // A deferred step that fails cannot undo a commit, so it does not fail the caller.
+      const kept = await withWorkspace('ws_a', async (tx) => {
+        await afterCommit(() => {
+          throw new Error('clean-up failed');
+        });
+        await afterCommit(() => void seen.push('next step still runs'));
+        const [row] = await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.id, 'ws_a'));
+        return row?.id;
+      });
+      expect(kept).toBe('ws_a');
+      expect(seen.at(-1)).toBe('next step still runs');
     });
   });
 }

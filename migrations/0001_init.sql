@@ -889,6 +889,7 @@ CREATE TABLE "activity_log" (
 	"order_id" text,
 	"campaign_id" text,
 	"product_id" text,
+	"seq" bigint GENERATED ALWAYS AS IDENTITY (sequence name "activity_log_seq_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 START WITH 1 CACHE 1),
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 
@@ -908,6 +909,14 @@ CREATE TABLE "ai_requests" (
 	"error" text,
 	"job_id" text,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+
+CREATE TABLE "ai_usage" (
+	"workspace_id" text NOT NULL,
+	"period" text NOT NULL,
+	"spend_micros" bigint DEFAULT 0 NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "ai_usage_workspace_id_period_pk" PRIMARY KEY("workspace_id","period")
 );
 
 CREATE TABLE "approvals" (
@@ -968,7 +977,6 @@ CREATE TABLE "budgets" (
 	"fixed_minor" integer DEFAULT 0 NOT NULL,
 	"reserved_minor" integer DEFAULT 0 NOT NULL,
 	"spent_minor" integer DEFAULT 0 NOT NULL,
-	"ai_spend_micros" integer DEFAULT 0 NOT NULL,
 	"approved_by" text NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
@@ -1061,9 +1069,21 @@ CREATE TABLE "jobs" (
 	"hold_reason" text,
 	"cost_reservation_id" text,
 	"action_owner" text DEFAULT 'system' NOT NULL,
+	"seq" bigint GENERATED ALWAYS AS IDENTITY (sequence name "jobs_seq_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 START WITH 1 CACHE 1),
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"started_at" timestamp with time zone,
 	"finished_at" timestamp with time zone
+);
+
+CREATE TABLE "simulator_records" (
+	"id" text PRIMARY KEY NOT NULL,
+	"workspace_id" text NOT NULL,
+	"provider" text NOT NULL,
+	"kind" text NOT NULL,
+	"key" text NOT NULL,
+	"data" jsonb DEFAULT '{}'::jsonb NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 
 ALTER TABLE "automation_scopes" ADD CONSTRAINT "automation_scopes_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE cascade ON UPDATE no action;
@@ -1149,6 +1169,7 @@ ALTER TABLE "seller_feed_records" ADD CONSTRAINT "seller_feed_records_workspace_
 ALTER TABLE "access_log" ADD CONSTRAINT "access_log_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "activity_log" ADD CONSTRAINT "activity_log_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "ai_requests" ADD CONSTRAINT "ai_requests_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "ai_usage" ADD CONSTRAINT "ai_usage_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "approvals" ADD CONSTRAINT "approvals_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "attention_items" ADD CONSTRAINT "attention_items_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "blobs" ADD CONSTRAINT "blobs_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE cascade ON UPDATE no action;
@@ -1159,10 +1180,12 @@ ALTER TABLE "decisions" ADD CONSTRAINT "decisions_workspace_id_workspaces_id_fk"
 ALTER TABLE "dependencies" ADD CONSTRAINT "dependencies_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "holds" ADD CONSTRAINT "holds_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "jobs" ADD CONSTRAINT "jobs_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "simulator_records" ADD CONSTRAINT "simulator_records_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE cascade ON UPDATE no action;
 CREATE INDEX "automation_scopes_ws_idx" ON "automation_scopes" USING btree ("workspace_id","action","status");
 CREATE INDEX "connected_accounts_ws_idx" ON "connected_accounts" USING btree ("workspace_id","provider");
 CREATE UNIQUE INDEX "connected_accounts_identity_uq" ON "connected_accounts" USING btree ("workspace_id","provider","kind","external_ref","platform");
 CREATE UNIQUE INDEX "invites_token_uq" ON "invites" USING btree ("token_hash");
+CREATE UNIQUE INDEX "invites_pending_uq" ON "invites" USING btree ("workspace_id","email") WHERE accepted_at is null;
 CREATE INDEX "memberships_user_idx" ON "memberships" USING btree ("user_id");
 CREATE INDEX "rights_grants_ws_idx" ON "rights_grants" USING btree ("workspace_id","subject_type","subject_id");
 CREATE INDEX "sessions_user_idx" ON "sessions" USING btree ("user_id");
@@ -1238,6 +1261,7 @@ CREATE INDEX "activity_order_idx" ON "activity_log" USING btree ("workspace_id",
 CREATE INDEX "activity_subject_idx" ON "activity_log" USING btree ("workspace_id","subject_type","subject_id");
 CREATE INDEX "ai_requests_ws_idx" ON "ai_requests" USING btree ("workspace_id","created_at");
 CREATE INDEX "approvals_subject_idx" ON "approvals" USING btree ("workspace_id","subject_type","subject_id","status");
+CREATE UNIQUE INDEX "approvals_live_uq" ON "approvals" USING btree ("workspace_id","subject_type","subject_id") WHERE status in ('requested', 'approved');
 CREATE UNIQUE INDEX "attention_dedupe_uq" ON "attention_items" USING btree ("workspace_id","dedupe_key");
 CREATE INDEX "attention_open_idx" ON "attention_items" USING btree ("workspace_id","status","kind");
 CREATE INDEX "blobs_ws_idx" ON "blobs" USING btree ("workspace_id");
@@ -1249,6 +1273,9 @@ CREATE UNIQUE INDEX "dependencies_uq" ON "dependencies" USING btree ("workspace_
 CREATE INDEX "dependencies_reverse_idx" ON "dependencies" USING btree ("workspace_id","depends_on_type","depends_on_id","depends_on_key");
 CREATE INDEX "holds_subject_idx" ON "holds" USING btree ("workspace_id","subject_type","subject_id","status");
 CREATE INDEX "holds_cause_idx" ON "holds" USING btree ("workspace_id","caused_by_type","caused_by_id","status");
+CREATE UNIQUE INDEX "holds_active_uq" ON "holds" USING btree ("workspace_id","subject_type","subject_id","reason_code",coalesce("caused_by_type", ''),coalesce("caused_by_id", '')) WHERE status = 'active';
 CREATE UNIQUE INDEX "jobs_task_key_uq" ON "jobs" USING btree ("task_key");
 CREATE INDEX "jobs_claim_idx" ON "jobs" USING btree ("status","run_at","priority");
 CREATE INDEX "jobs_ws_idx" ON "jobs" USING btree ("workspace_id","status");
+CREATE UNIQUE INDEX "simulator_records_key_uq" ON "simulator_records" USING btree ("workspace_id","provider","kind","key");
+CREATE INDEX "simulator_records_kind_idx" ON "simulator_records" USING btree ("workspace_id","provider","kind");

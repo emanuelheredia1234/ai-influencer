@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import {
   boolean,
   index,
@@ -100,7 +101,13 @@ export const invites = pgTable(
     acceptedAt: ts('accepted_at'),
     createdAt: createdAt(),
   },
-  (t) => [uniqueIndex('invites_token_uq').on(t.tokenHash)],
+  (t) => [
+    uniqueIndex('invites_token_uq').on(t.tokenHash),
+    // One unanswered invitation per workspace and email: a newer one replaces it in place.
+    uniqueIndex('invites_pending_uq')
+      .on(t.workspaceId, t.email)
+      .where(sql`accepted_at is null`),
+  ],
 );
 
 /* ───────────── workspace and rights ───────────── */

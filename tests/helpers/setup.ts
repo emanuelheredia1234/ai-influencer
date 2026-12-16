@@ -5,6 +5,8 @@ setAppSecret('test-secret-test-secret-test-secret-0001', 'test');
 process.env.AUTO_MIGRATE = 'true';
 process.env.RUN_WORKER = 'false';
 process.env.SEED_DEMO = 'false';
+// Stored files stay in memory: no disk writes, nothing left behind between runs.
+process.env.STORAGE_DRIVER = 'memory';
 // Never let a developer's real credentials leak into a test run.
 for (const key of [
   'UPLOAD_POST_API_KEY',

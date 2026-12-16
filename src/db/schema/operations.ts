@@ -1,4 +1,16 @@
-import { boolean, customType, index, integer, jsonb, pgTable, text, uniqueIndex } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import {
+  bigint,
+  boolean,
+  customType,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  primaryKey,
+  text,
+  uniqueIndex,
+} from 'drizzle-orm/pg-core';
 import type { ActorType, AttentionKind, JobCategory, WorkflowName } from '../types';
 import { createdAt, pk, ts, updatedAt, workspaceId, workspaces } from './core';
 
@@ -16,7 +28,8 @@ const bytea = customType<{ data: Buffer; driverData: Buffer | Uint8Array }>({
 /**
  * Monthly operating limit. `reservedMinor` and `spentMinor` only change through the atomic
  * statements in src/server/core/budget.ts so the balance can never go below zero.
- * Invariant: fixedMinor + reservedMinor + spentMinor + ceil(aiSpendMicros / 10000) <= capMinor.
+ * Invariant: fixedMinor + reservedMinor + spentMinor + ceil(ai_usage.spendMicros / 10000) <= capMinor
+ * whenever something is reserved (model usage itself is recorded even past the limit).
  */
 export const budgets = pgTable(
   'budgets',
@@ -31,13 +44,28 @@ export const budgets = pgTable(
     fixedMinor: integer('fixed_minor').notNull().default(0),
     reservedMinor: integer('reserved_minor').notNull().default(0),
     spentMinor: integer('spent_minor').notNull().default(0),
-    /** Accumulated model usage this period in micro-units; counted against the cap rounded up. */
-    aiSpendMicros: integer('ai_spend_micros').notNull().default(0),
     approvedBy: text('approved_by').notNull(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [uniqueIndex('budgets_ws_period_uq').on(t.workspaceId, t.period)],
+);
+
+/**
+ * Model usage per workspace and month in micro-units; counted against the month's cap rounded
+ * up to whole minor units. Kept apart from `budgets` so usage is recorded from the first call
+ * of a month, whether or not that month's budget has been approved yet.
+ */
+export const aiUsage = pgTable(
+  'ai_usage',
+  {
+    workspaceId: workspaceId(),
+    /** YYYY-MM in the workspace timezone. */
+    period: text('period').notNull(),
+    spendMicros: bigint('spend_micros', { mode: 'number' }).notNull().default(0),
+    updatedAt: updatedAt(),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.period] })],
 );
 
 export const costReservations = pgTable(
@@ -103,6 +131,8 @@ export const jobs = pgTable(
     costReservationId: text('cost_reservation_id'),
     /** Who is accountable for this action: a user id, or "system". */
     actionOwner: text('action_owner').notNull().default('system'),
+    /** Insertion order. Breaks ties between jobs due at the same instant, so the queue is FIFO. */
+    seq: bigint('seq', { mode: 'number' }).generatedAlwaysAsIdentity(),
     createdAt: createdAt(),
     startedAt: ts('started_at'),
     finishedAt: ts('finished_at'),
@@ -132,6 +162,8 @@ export const activityLog = pgTable(
     orderId: text('order_id'),
     campaignId: text('campaign_id'),
     productId: text('product_id'),
+    /** Insertion order. Keeps a trace readable when several entries share one timestamp. */
+    seq: bigint('seq', { mode: 'number' }).generatedAlwaysAsIdentity(),
     createdAt: createdAt(),
   },
   (t) => [
@@ -268,7 +300,13 @@ export const approvals = pgTable(
     decidedAt: ts('decided_at'),
     expiresAt: ts('expires_at'),
   },
-  (t) => [index('approvals_subject_idx').on(t.workspaceId, t.subjectType, t.subjectId, t.status)],
+  (t) => [
+    index('approvals_subject_idx').on(t.workspaceId, t.subjectType, t.subjectId, t.status),
+    // One live approval per subject: a request for a new version must expire the previous one.
+    uniqueIndex('approvals_live_uq')
+      .on(t.workspaceId, t.subjectType, t.subjectId)
+      .where(sql`status in ('requested', 'approved')`),
+  ],
 );
 
 /**
@@ -298,6 +336,17 @@ export const holds = pgTable(
   (t) => [
     index('holds_subject_idx').on(t.workspaceId, t.subjectType, t.subjectId, t.status),
     index('holds_cause_idx').on(t.workspaceId, t.causedByType, t.causedById, t.status),
+    // Placing the same hold twice (same subject, reason and cause) is a no-op while it is active.
+    uniqueIndex('holds_active_uq')
+      .on(
+        t.workspaceId,
+        t.subjectType,
+        t.subjectId,
+        t.reasonCode,
+        sql`coalesce(${t.causedByType}, '')`,
+        sql`coalesce(${t.causedById}, '')`,
+      )
+      .where(sql`status = 'active'`),
   ],
 );
 

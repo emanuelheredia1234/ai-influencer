@@ -56,7 +56,10 @@ src/
   server/
     core/                      context, auth, authz/policy, activity, access log, attention,
                                approvals, holds + dependencies, budget, jobs, storage, settings, pause
-    providers/                 llm/, video/, payments/, publishing/, email/  (adapter + simulator each)
+    providers/                 llm/, video/, payments/, publishing/, email/  (adapter + simulator each),
+                               credentials.ts (workspace or environment keys), connections.ts, types.ts
+    media/                     file sniffing, PDF/DOCX text, PDF page images, safe URL fetch + HTML text,
+                               canvas frames → FFmpeg video, captions, zip (pure library: no ctx, no database)
     evidence/                  sources, parsers, URL import, offers, claims, conflicts, change watch
     creative/                  presenters, campaigns, creatives, scripts, renderer, quality, exports
     distribution/              accounts, channel rules, publications, release, reconcile, metrics
@@ -66,6 +69,7 @@ src/
     operations/                workflows (coordinator + specialists), owner queue, weekly review
     creation/                  request themes, concepts, samples, demand signals
     demo/                      demo workspace seed (Monday Map and portfolio examples)
+  pages/api/media/…            Pages-Router API routes, only where exact Content-Length / Range matter
   ui/                          design-system components (server-safe unless marked 'use client')
 migrations/                    0001_init.sql (generated from schema) … + post.sql (RLS, repeatable)
 scripts/                       migrate.ts, seed.ts, worker.ts
@@ -142,6 +146,17 @@ requireRole(ctx, 'owner' | 'editor'): void    // throws ForbiddenError (viewer i
   envelope built by `generateJson`, and model output can only fill a schema.
 
 ## 6. Core services (`src/server/core`)
+
+The code is the source of truth; the sketch below shows intent. Differences that matter:
+writers call `assertCanWrite(ctx)` (public and viewer contexts cannot move money or lift
+stops); `reserveCost` refuses a settled task key with `already_settled` (a paid retry needs
+its own key, e.g. `render:<id>:<attempt>`) and releases the reservation of a job cancelled
+before it started; model usage is stored in `ai_usage` and `recordAiSpend` always records;
+`logAccess`, `readAsset` and `authorizeAsset` must be called outside any database scope;
+`afterCommit(task)` (`src/db/client.ts`) defers a side effect to the outermost commit; job
+category and workflow come from `JOB_TYPES` for listed types; stored job task keys are
+prefixed with the workspace id (pass the bare key); in tests drain with
+`runPendingJobs({ now: clock.now, workspaceId })`.
 
 ```ts
 // activity.ts
@@ -222,6 +237,15 @@ Each adapter exports an interface, real implementation(s), a simulator and a `ge
 selector. Demo workspaces always get the simulator. `listConnections(ctx)` reports, for every
 provider, whether it is live, test or simulated — this feeds "connections still using test
 credentials" (I3).
+
+Credentials (`providers/credentials.ts`): `resolveCredential(ctx, provider)` returns the
+workspace's own key (stored encrypted in `connected_accounts`, entered on Settings →
+Connections) or else the deployment's environment variable; it returns `null` for demo
+workspaces, which is what forces the simulator there. Adapters never read `process.env`
+for keys directly. Each provider directory exports `describe<X>Connection(ctx):
+Promise<ConnectionStatus>` (`providers/types.ts`). Simulators keep durable state in the
+`simulator_records` table (`src/db/schema/providers.ts`), never in process memory, so a
+simulated payment or post behaves the same after a restart and across processes.
 
 ```ts
 // llm/ — no tools, schema-validated JSON only
@@ -430,3 +454,33 @@ Copy: plain, specific, no hype. Say what happened and what the owner can do next
 | `RUN_WORKER` | run the job worker in the web process | `true` |
 | `FFMPEG_PATH` | FFmpeg binary | `ffmpeg` on PATH |
 | `SEED_DEMO` | create the demo workspace on first boot | `true` |
+
+Also read: `APP_ALLOWED_ORIGINS` (extra hosts allowed to call Server Actions, e.g. a custom
+domain), `DATABASE_POOL_MAX` (default 10), `AUTO_MIGRATE` (default `true`: migrations run on
+first database use), `PGLITE_DIR`. The default port is 3000.
+
+## 15. Who owns which routes
+
+Routes are thin. Each directory under `src/app` belongs to one domain; nobody else edits it.
+
+| Path | Owner |
+|---|---|
+| `/`, `/login`, `/register`, `/invite/[token]`, `(studio)/app/layout.tsx`, `/api/health` | shell |
+| `/app` (owner queue), `/app/activity`, `/app/settings/**` | operations |
+| `/app/products/**`, `/api/uploads` | evidence |
+| `/app/campaigns/**`, `/app/presenters/**`, `/api/media/**` | creative |
+| `/app/publish/**`, `/api/webhooks/upload-post` | distribution |
+| `/app/links/**`, `/app/pages/**`, `/app/experiments/**`, `/go/[slug]`, `/p/[slug]`, `/api/t` | traffic |
+| `/app/orders/**`, `/order/[token]`, `/d/[token]`, `/checkout/mock/[orderId]`, `/api/checkout`, `/api/webhooks/stripe`, `/api/webhooks/mock` | commerce |
+| `/app/revenue/**`, `/app/budget/**`, `/app/portfolio/**` | measurement |
+| `/app/ideas/**`, `/s/[slug]` | creation |
+
+Navigation (sidebar from `md` up; bottom tab bar + "More" sheet below): Home, Products,
+Campaigns, Presenters, Publish, Links, Pages, Experiments, Orders, Revenue, Budget, Portfolio,
+Ideas, Activity, Settings. The bottom bar shows Home, Campaigns, Publish, Revenue, More.
+
+Each domain registers its job handlers and model simulators in `src/server/<domain>/jobs.ts`
+(`register<Domain>Jobs()`) and `simulators.ts` (`register<Domain>Simulators()`);
+`src/server/register.ts` calls them all once per process. Server startup
+(`src/server/boot.ts`, called from `src/instrumentation.ts`) registers everything, opens the
+database (which migrates it), seeds the demo workspace and starts the worker.

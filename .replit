@@ -1,0 +1,23 @@
+# Replit configuration for this Next.js app (imported from GitHub; not an Agent template project).
+modules = ["nodejs-22", "postgresql-16", "web"]
+run = "PORT=3000 npm run dev"
+entrypoint = "README.md"
+hidden = [".config", ".next", "node_modules", ".git", ".data"]
+
+[nix]
+channel = "stable-25_05"
+packages = ["ffmpeg"]
+
+# Exactly one external port. Delete any extra [[ports]] blocks Replit appends before publishing.
+[[ports]]
+localPort = 3000
+externalPort = 80
+
+[deployment]
+deploymentTarget = "vm"
+build = ["sh", "-c", "npm ci --include=dev && npm run build"]
+run = ["sh", "-c", "PORT=3000 NODE_ENV=production npm run start"]
+
+# Versioned SQL migrations run when the app starts; Replit must not diff dev -> prod at publish.
+[deployment.database]
+replitManagedMigrations = false

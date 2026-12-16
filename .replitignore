@@ -1,0 +1,5 @@
+.cache
+.local
+tmp/
+*.log
+.data/

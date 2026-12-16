@@ -5,6 +5,17 @@
 
 const ZERO_DECIMAL = new Set(['BIF', 'CLP', 'DJF', 'GNF', 'JPY', 'KMF', 'KRW', 'MGA', 'PYG', 'RWF', 'UGX', 'VND', 'VUV', 'XAF', 'XOF', 'XPF']);
 
+/**
+ * Largest single amount the app accepts, in minor units. Money columns are 32-bit integers;
+ * this bound keeps every amount, and every sum the budget checks, inside that range.
+ */
+export const MAX_MINOR_AMOUNT = 1_000_000_000;
+
+/** A whole, non-negative amount in minor units that the money columns can hold. */
+export function isMinorAmount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= MAX_MINOR_AMOUNT;
+}
+
 export function minorUnitDigits(currency: string): number {
   return ZERO_DECIMAL.has(currency.toUpperCase()) ? 0 : 2;
 }
