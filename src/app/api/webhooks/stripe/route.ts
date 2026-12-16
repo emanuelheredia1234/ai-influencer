@@ -6,13 +6,15 @@
  * `?workspace=<workspace id>` is verified with that workspace's own signing secret. Then the
  * event is persisted (unique per event id), processing is queued, and Stripe gets a fast 200.
  */
-import { ingestPaymentEvent } from '@/server/commerce';
+import { readBodyText } from '@/lib/body';
+import { MAX_PAYMENT_EVENT_BYTES, ingestPaymentEvent } from '@/server/commerce';
 import { PaymentWebhookError } from '@/server/providers/payments';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(request: Request): Promise<Response> {
-  const rawBody = await request.text();
+  const rawBody = await readBodyText(request, MAX_PAYMENT_EVENT_BYTES);
+  if (rawBody === null) return Response.json({ received: false, error: 'too_large' }, { status: 413 });
   const workspaceHint = new URL(request.url).searchParams.get('workspace');
   try {
     const result = await ingestPaymentEvent('stripe', rawBody, request.headers, { workspaceHint });

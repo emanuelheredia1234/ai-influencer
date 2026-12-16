@@ -1,10 +1,9 @@
 /**
- * A job worker on the real clock that runs while the sample is seeded (`npm run worker` started
- * too early) takes sample jobs, which are all dated in the past, and runs them on today's
- * clock. The seed must not leave a sample with wrong figures behind: it stops with an error that
- * says what happened and what to do, and removes the unfinished sample so the next start
- * seeds it again. (Keeping such a worker away from an unfinished sample needs the job queue;
- * see the demo report.)
+ * A general job worker passes over the jobs of an unfinished sample (see
+ * review-concurrent-worker). A run scoped to the sample workspace on the real clock still
+ * claims them: its jobs are all dated in the past, so it would run them on today's clock. The
+ * seed must not leave a sample with wrong figures behind: it stops with an error that says what
+ * happened and what to do, and removes the unfinished sample so the next start seeds it again.
  */
 import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
@@ -17,7 +16,7 @@ import { SEED_TIMEOUT_MS } from './helpers';
 
 attachTestDb({ postgres: true });
 
-describe('seed with a wall-clock worker running', () => {
+describe('seed with a wall-clock worker scoped to the sample running', () => {
   it(
     'refuses to finish, says why, and leaves no sample behind',
     async () => {
@@ -26,7 +25,8 @@ describe('seed with a wall-clock worker running', () => {
       const worker = (async () => {
         while (!done) {
           try {
-            ran += await runPendingJobs({ max: 20 });
+            const samples = await withSystem((tx) => tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.isDemo, true)));
+            for (const sample of samples) ran += await runPendingJobs({ max: 20, workspaceId: sample.id });
           } catch {
             /* keep polling, as a worker does */
           }

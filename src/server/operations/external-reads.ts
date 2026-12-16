@@ -7,8 +7,8 @@
  * - `jobs` (core): whether a system `retention.sweep` is already queued. Core's `listJobs` only
  *   lists one workspace's jobs, and the sweep is a system job.
  * - `connected_accounts` (core / providers): social and feed accounts by id, label and status,
- *   for the automation-scope form. The secret column is never selected. Distribution, which
- *   will own social accounts, exports nothing yet.
+ *   for the automation-scope form. The secret column is never selected. Distribution's
+ *   `listAccounts` covers social accounts only; order feeds have no listing export.
  */
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import { withSystem } from '@/db/client';

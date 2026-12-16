@@ -1,12 +1,15 @@
 import { cookies } from 'next/headers';
+import { readBodyText } from '@/lib/body';
 import {
   CONSENT_COOKIE,
   MAX_BEACON_BYTES,
   SESSION_COOKIE,
   VISITOR_COOKIE,
+  beaconClientKey,
   beaconSchema,
   establishSession,
   recordBeaconEvents,
+  takeBeaconToken,
 } from '@/server/traffic';
 
 // Anonymous first-party beacon: session handshake and page events. Never cached.
@@ -18,13 +21,16 @@ function json(status: number, body: unknown): Response {
   return Response.json(body, { status, headers: NO_STORE });
 }
 
+function tooMany(): Response {
+  return Response.json({ error: 'rate_limited' }, { status: 429, headers: { ...NO_STORE, 'Retry-After': '60' } });
+}
+
 export async function POST(request: Request): Promise<Response> {
   // Same-site pages only; a cross-site page cannot write events or sessions here.
   if (request.headers.get('sec-fetch-site') === 'cross-site') return json(403, { error: 'cross_site' });
-  const declared = Number(request.headers.get('content-length') ?? '0');
-  if (declared > MAX_BEACON_BYTES) return json(413, { error: 'too_large' });
-  const text = await request.text();
-  if (text.length > MAX_BEACON_BYTES) return json(413, { error: 'too_large' });
+  // Declared length first, then a bounded read: a chunked body is never buffered past the limit.
+  const text = await readBodyText(request, MAX_BEACON_BYTES);
+  if (text === null) return json(413, { error: 'too_large' });
 
   let raw: unknown;
   try {
@@ -36,15 +42,18 @@ export async function POST(request: Request): Promise<Response> {
   if (!parsed.success) return json(400, { error: 'invalid', detail: parsed.error.issues[0]?.message ?? 'invalid' });
   const input = parsed.data;
   const now = new Date();
+  const clientKey = beaconClientKey(request.headers);
 
   try {
     if (input.kind === 'events') {
+      if (!takeBeaconToken({ action: 'events', clientKey, session: input.sessionRef, now })) return tooMany();
       const result = await recordBeaconEvents({ sessionRef: input.sessionRef, events: input.events, now });
       if (result.dropped === 'rate_limited') return json(429, result);
       return json(202, result);
     }
 
     const jar = await cookies();
+    if (!takeBeaconToken({ action: 'handshake', clientKey, session: jar.get(SESSION_COOKIE)?.value ?? null, now })) return tooMany();
     const result = await establishSession({
       slug: input.slug,
       versionId: input.versionId,

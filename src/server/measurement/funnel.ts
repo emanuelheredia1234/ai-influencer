@@ -7,15 +7,16 @@
  *   clickable placement, so shared profile links never inflate a video's clicks.
  * - Sessions and starts exist only where a first-party page is the destination; with an
  *   external link only they stay unknown (blank), never 0.
- * - Paid and refunds come from the order ledger by marketing credit (commerce.salesSummary).
+ * - Paid and refunds come from the order ledger by marketing credit (commerce.creativeOrderCounts,
+ *   the same orders commerce.salesSummary counts per creative).
  */
 import type { EvidenceLabel } from '@/db/types';
 import { requireRole, type Ctx } from '@/server/core';
-import { salesSummary } from '@/server/commerce';
+import { creativeOrderCounts } from '@/server/commerce';
+import { viewsByCreative } from '@/server/distribution';
 import { funnelCounts } from '@/server/traffic';
 import { isPartial, rateOf, sumKnown, weakestLabel } from './calc';
-import { readViewsByCreative, type CreativeRow } from './external-reads';
-import { loadMonth, resolvePeriod, type Month } from './month';
+import { loadMonth, resolvePeriod, type CreativeRow, type Month } from './month';
 
 export interface FunnelRow {
   creativeId: string;
@@ -158,8 +159,9 @@ export function totalOf(rows: FunnelRow[]): FunnelTotal {
 
 /** Funnel rows of one month, from an already loaded month. */
 export async function buildFunnel(ctx: Ctx, month: Month, campaignId: string | null): Promise<FunnelTable> {
-  const views = await readViewsByCreative(ctx, month.end);
+  const views = new Map((await viewsByCreative(ctx, { period: month.period })).map((v) => [v.creativeId, v]));
   const withPostings = new Set(month.buckets.flatMap((b) => [...b.byCreative.keys()]));
+  const orderCounts = new Map((await creativeOrderCounts(ctx, month.period)).map((c) => [c.creativeId, c]));
   const rows: FunnelRow[] = [];
   for (const creative of month.creatives) {
     if (campaignId && creative.campaignId !== campaignId) continue;
@@ -167,12 +169,8 @@ export async function buildFunnel(ctx: Ctx, month: Month, campaignId: string | n
       period: month.period,
       creativeId: creative.id,
     });
-    const sales = await salesSummary(ctx, {
-      period: month.period,
-      creativeId: creative.id,
-    });
-    const paidAll = sales.byCurrency.reduce((t, f) => t + f.paidOrders, 0);
-    const fullRefunds = sales.byCurrency.reduce((t, f) => t + f.fullRefunds, 0);
+    const paidAll = orderCounts.get(creative.id)?.paidOrders ?? 0;
+    const fullRefunds = orderCounts.get(creative.id)?.fullRefunds ?? 0;
     const viewRow = views.get(creative.id) ?? null;
     const excluded = counts.excluded.bot + counts.excluded.preview + counts.excluded.prefetch + counts.excluded.test;
     // A video appears in the month it has something to show: views, clicks, orders or costs.
@@ -236,7 +234,7 @@ export async function buildFunnel(ctx: Ctx, month: Month, campaignId: string | n
 /** M2 per-creative funnel for a month, optionally one campaign. */
 export async function funnelTable(ctx: Ctx, input: { period?: string | null; campaignId?: string | null } = {}): Promise<FunnelTable> {
   requireRole(ctx, 'viewer');
-  const period = resolvePeriod(ctx, input.period);
+  const period = await resolvePeriod(ctx, input.period);
   const month = await loadMonth(ctx, period);
   // A campaign of another workspace (or none) simply matches no creative here.
   return buildFunnel(ctx, month, input.campaignId || null);

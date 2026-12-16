@@ -18,9 +18,12 @@ function orderKey(order: LandingContent['order'] | undefined): string {
 export function ContentFields({
   initial,
   samples,
+  samplesLater = false,
 }: {
   initial?: LandingContent | null;
   samples: { id: string; label: string }[];
+  /** The form says itself that samples are chosen in the next version: say nothing here. */
+  samplesLater?: boolean;
 }) {
   return (
     <div className="grid gap-4">
@@ -45,7 +48,7 @@ export function ContentFields({
             <Checkbox key={s.id} name="sampleAssetIds[]" value={s.id} label={s.label || s.id} defaultChecked={initial?.sampleAssetIds.includes(s.id)} />
           ))}
         </fieldset>
-      ) : (
+      ) : samplesLater ? null : (
         <p className="text-sm text-slate">No sample image of this product is approved for public pages yet, so the page shows none.</p>
       )}
       <TextField name="sampleCaption" label="Sample caption" optional defaultValue={initial?.sampleCaption} maxLength={240} />

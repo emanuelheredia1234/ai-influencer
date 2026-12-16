@@ -61,19 +61,19 @@ const campaignColumns: Column<PortfolioCampaign>[] = [
     key: 'revenue',
     header: 'Revenue',
     numeric: true,
-    cell: (c) => <MoneyLines lines={c.money} pick={(m) => m.revenueMinor} />,
+    cell: (c) => (c.money.length > 0 ? <MoneyLines lines={c.money} pick={(m) => m.revenueMinor} /> : null),
   },
   {
     key: 'costs',
     header: 'Costs',
     numeric: true,
-    cell: (c) => <MoneyLines lines={c.money} pick={(m) => -m.costsMinor} />,
+    cell: (c) => (c.money.length > 0 ? <MoneyLines lines={c.money} pick={(m) => -m.costsMinor} /> : null),
   },
   {
     key: 'net',
     header: 'Net',
     numeric: true,
-    cell: (c) => <MoneyLines lines={c.money} pick={(m) => m.netMinor} />,
+    cell: (c) => (c.money.length > 0 ? <MoneyLines lines={c.money} pick={(m) => m.netMinor} /> : null),
   },
 ];
 
@@ -159,7 +159,7 @@ function presenterColumns(currencies: string[], ev: PresenterEvidence): Column<P
 /** Several offers side by side, and presenters compared after production cost (I1, L1, L5, L6, H1, H3). */
 export default async function PortfolioPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const ctx = await getPageCtx();
-  const { period, current } = periodParam(ctx, await searchParams);
+  const { period, current } = await periodParam(ctx, await searchParams);
   const view = await portfolio(ctx, { period });
   const presenters = await presenterComparison(ctx, { period });
   const currencies = [...new Set(presenters.rows.flatMap((r) => r.money.map((m) => m.currency)))];
@@ -258,12 +258,30 @@ export default async function PortfolioPage({ searchParams }: { searchParams: Pr
               Fix the missing order feed first, or read this as a traffic-only comparison.
             </Callout>
           ) : null}
-          {presenters.leaders.map((l) => (
-            <Callout key={l.currency} tone={l.narrow ? 'warning' : 'info'} title={l.narrow ? 'The gap is too narrow to decide' : `${l.leaderName} leads`}>
-              {l.leaderName} is ahead of {l.runnerUpName} by {formatMoney(l.gapMinor, l.currency)} in contribution.{' '}
-              {l.narrow ? 'Run another comparison under matched conditions before moving spend.' : 'Check repeat performance and refunds before moving spend.'}
+          {presenters.leaders.map((l) =>
+            !l.comparable ? (
+              <Callout key={l.currency} tone="warning" title="Not comparable: no presenter leads">
+                {l.leaderName} and {l.runnerUpName} ran {l.differences.join(' and ')}, so the {formatMoney(l.gapMinor, l.currency)} gap in
+                contribution says nothing about the presenters. Compare them on the same script, offer, placement and length.
+              </Callout>
+            ) : (
+              <Callout key={l.currency} tone={l.narrow ? 'warning' : 'info'} title={l.narrow ? 'The gap is too narrow to decide' : `${l.leaderName} leads`}>
+                {l.leaderName} is ahead of {l.runnerUpName} by {formatMoney(l.gapMinor, l.currency)} in contribution.{' '}
+                {l.narrow ? 'Run another comparison under matched conditions before moving spend.' : 'Check repeat performance and refunds before moving spend.'}
+              </Callout>
+            ),
+          )}
+          {presenters.rows.length > 0 ? (
+            <Callout tone={presenters.decision.action === 'hold' ? 'held' : 'info'} title={presenters.decision.action === 'hold' ? 'Decision: hold' : 'Decision: comparable follow-up'}>
+              {presenters.decision.budgetApproved ? (
+                <>
+                  Spent {formatMoney(presenters.decision.spentMinor, presenters.decision.currency)}, {formatMoney(presenters.decision.remainingMinor, presenters.decision.currency)}{' '}
+                  remaining this month.{' '}
+                </>
+              ) : null}
+              {presenters.decision.reason}
             </Callout>
-          ))}
+          ) : null}
           <Card padded={false}>
             <DataTable
               caption="Presenters compared: views, clicks, orders, media cost and contribution per presenter version"

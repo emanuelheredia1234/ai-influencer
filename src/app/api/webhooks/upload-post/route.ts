@@ -7,6 +7,7 @@
  * 10 s). A 4xx tells Upload-Post not to retry: only an untrusted or malformed delivery gets one.
  * The body is never stored or logged.
  */
+import { readBodyText } from '@/lib/body';
 import { handleUploadPostWebhook } from '@/server/distribution';
 import { PublishingError } from '@/server/providers/publishing';
 
@@ -16,10 +17,9 @@ export const runtime = 'nodejs';
 const MAX_BODY_BYTES = 256 * 1024;
 
 export async function POST(request: Request): Promise<Response> {
-  const declared = Number(request.headers.get('content-length') ?? '0');
-  if (declared > MAX_BODY_BYTES) return Response.json({ received: false, error: 'too_large' }, { status: 413 });
-  const rawBody = await request.text();
-  if (rawBody.length > MAX_BODY_BYTES) return Response.json({ received: false, error: 'too_large' }, { status: 413 });
+  // Declared length first, then a bounded read: a chunked body is never buffered past the limit.
+  const rawBody = await readBodyText(request, MAX_BODY_BYTES);
+  if (rawBody === null) return Response.json({ received: false, error: 'too_large' }, { status: 413 });
   try {
     const result = await handleUploadPostWebhook(rawBody, request.headers, { now: new Date() });
     return Response.json({ received: true, status: result.status });

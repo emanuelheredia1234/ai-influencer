@@ -51,6 +51,7 @@ async function run(opts: BootOptions): Promise<BootReport> {
     try {
       const demo = await ensureDemoWorkspace();
       report.demo = demo.created ? 'created' : 'present';
+      console.log(`[boot] demo workspace ${report.demo}`);
     } catch (error) {
       report.demo = 'failed';
       console.error(`[boot] demo workspace could not be prepared: ${errorMessage(error)}`);
@@ -59,6 +60,7 @@ async function run(opts: BootOptions): Promise<BootReport> {
 
   if (opts.worker ?? env.runWorker) {
     report.worker = startWorker() ? 'started' : 'already_running';
+    console.log(`[boot] worker ${report.worker}`);
   }
   return report;
 }

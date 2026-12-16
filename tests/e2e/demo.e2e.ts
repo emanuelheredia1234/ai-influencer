@@ -9,32 +9,23 @@
  *    comparison sample) delivers the download.
  * Every page is checked for sideways scrolling.
  *
- * The demo must be seeded, which the shared harness turns off (SEED_DEMO=false), and this spec
- * must create the first account, so it needs a server of its own. It runs with
- *   E2E_SEED_DEMO=1 npm run test:e2e -- demo
- * once the harness starts the server with SEED_DEMO=true for that switch. In any other run it
- * FAILS at once with the reason (it never reports a pass for checks it did not make, and it
- * touches nothing, so shell.e2e.ts still gets the first account).
+ * The demo must be seeded and this spec must create the first account, so it needs a server of
+ * its own: the harness runs it on a server started with SEED_DEMO=true and sets E2E_SEED_DEMO=1
+ * for it (`npm run test:e2e`, or `npm run test:e2e -- demo` alone). Run
+ * any other way it FAILS at once with the reason (it never reports a pass for checks it did
+ * not make, and it touches nothing).
  */
 import { readFileSync } from 'node:fs';
 import type { Page } from 'playwright';
 import type { E2ESpec } from './types';
-import { PHONE, check, expectNoSidewaysScroll, expectPath, openSession } from './helpers';
+import { PHONE, check, expectNoSidewaysScroll, expectPath, openSession, pageLoaded } from './helpers';
 
 const account = { name: 'Demo Visitor', email: 'demo.visitor@example.test', password: 'demo visitor passphrase', workspace: 'Visitor Shop' };
-
-function shellSpecRunsToo(): boolean {
-  const filters = process.argv.slice(2);
-  return filters.length === 0 || filters.some((filter) => 'shell.e2e.ts'.includes(filter));
-}
 
 /** Why this run cannot check the sample, or null when it can. */
 function cannotRun(): string | null {
   if (process.env.E2E_SEED_DEMO !== '1') {
-    return 'demo.e2e.ts was NOT run: it needs a server started with the sample seeded. Run it alone with E2E_SEED_DEMO=1 npm run test:e2e -- demo (the harness must pass SEED_DEMO=true for that switch).';
-  }
-  if (shellSpecRunsToo()) {
-    return 'demo.e2e.ts was NOT run: it registers the first account, which shell.e2e.ts in the same run needs. Run it alone: E2E_SEED_DEMO=1 npm run test:e2e -- demo';
+    return 'demo.e2e.ts was NOT run: it needs a server of its own started with the sample seeded. Run it through the harness: npm run test:e2e (or npm run test:e2e -- demo).';
   }
   return null;
 }
@@ -57,7 +48,7 @@ async function signInOrRegister(page: Page, baseUrl: string): Promise<void> {
 }
 
 async function mainText(page: Page): Promise<string> {
-  await page.locator('main').first().waitFor({ state: 'visible' });
+  await pageLoaded(page);
   return page.locator('body').innerText();
 }
 
@@ -119,11 +110,16 @@ const spec: E2ESpec = async ({ baseUrl, browser }) => {
     await expectNoSidewaysScroll(page, 'phone /p/monday-map-sample');
 
     /* 5. Mock checkout end to end on the sample page that sells, then the download. */
+    // Until the second sample workspace is seeded (after the first) its page answers 404, which
+    // the browser logs as a failed resource load: those expected lines are not page errors.
+    const seen = errors.length;
     for (let attempt = 0; attempt < 60; attempt++) {
       const response = await page.goto(`${baseUrl}/p/monday-map-comparison-sample`);
       if (response?.status() === 200) break;
-      await page.waitForTimeout(3_000); // the second sample workspace is seeded after the first
+      await page.waitForTimeout(3_000);
     }
+    const waiting404 = (line: string) => line.includes('/p/monday-map-comparison-sample: Failed to load resource') && line.includes('404');
+    errors.splice(seen, errors.length - seen, ...errors.slice(seen).filter((line) => !waiting404(line)));
     check(await page.locator('[data-sample-banner]').first().isVisible(), 'The comparison sample page is not labeled as sample data.');
     check((await mainText(page)).includes('$12'), 'The comparison sample page does not show the $12 price.');
     await expectNoSidewaysScroll(page, 'phone /p/monday-map-comparison-sample');

@@ -48,6 +48,10 @@ export default async function OrderConfirmationPage({ params }: { params: Promis
                   </SubmitButton>
                 </div>
               </ActionForm>
+            ) : order.withheldReason ? (
+              <Callout tone="held" title="Test payment: no file is delivered">
+                {order.withheldReason}
+              </Callout>
             ) : (
               <Callout tone="warning" title="Your file is being prepared">
                 The seller has been told. Come back to this page later; your purchase is recorded and nothing else is needed from you.

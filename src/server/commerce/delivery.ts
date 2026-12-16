@@ -31,7 +31,7 @@ import {
 import { sendEmail } from '@/server/providers/email';
 import { readProduct } from './external-reads';
 import { DOWNLOAD_PURPOSE, downloadTokenOf } from './reconcile';
-import { baseUrlOf, type Order } from './shared';
+import { TEST_PAYMENT_WITHHELD_MESSAGE, baseUrlOf, withholdsTestDelivery, type Order } from './shared';
 
 export type Delivery = typeof deliveries.$inferSelect;
 export type Entitlement = typeof entitlements.$inferSelect;
@@ -79,6 +79,7 @@ async function entitlementOf(ctx: Ctx, orderId: string): Promise<{ order: Order;
       .limit(1);
     if (!order) throw new NotFoundError('Order');
     if (order.status !== 'paid') throw new BlockedError('not_paid', `Order ${order.number} is not paid, so there is nothing to deliver yet.`);
+    if (withholdsTestDelivery(order, ctx.workspace)) throw new BlockedError('test_payment', TEST_PAYMENT_WITHHELD_MESSAGE);
     const [entitlement] = await tx
       .select()
       .from(entitlements)

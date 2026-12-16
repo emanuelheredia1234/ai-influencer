@@ -10,6 +10,7 @@
  */
 export { FetchBlockedError, isMediaError, MediaError, type FetchErrorCode, type MediaErrorCode } from './errors';
 export { assertUploadAllowed, sniffFile, type FileKind, type SniffResult, type UploadRule } from './sniff';
+export { scanUpload, type ScanFinding } from './scan';
 export {
   DEFAULT_PDF_LIMITS,
   extractPdf,

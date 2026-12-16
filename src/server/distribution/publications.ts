@@ -26,6 +26,7 @@ import {
   decideApproval,
   enqueueJob,
   expireApprovals,
+  getJobByTaskKey,
   getValidApproval,
   listActivity,
   listApprovals,
@@ -41,11 +42,12 @@ import {
   type Ctx,
   type DependencyRef,
   type Hold,
+  type Job,
 } from '@/server/core';
 import { disclosureFor, getCreative, getRender, getScriptRevision, latestApprovedRender, listCreatives, type Render } from '@/server/creative';
 import { getOfferVersion, getProduct } from '@/server/evidence';
 import { httpUrlOrNull } from '@/server/providers/publishing';
-import { createLink, getLink, listLinks, type Link } from '@/server/traffic';
+import { createLink, getLink, listLandingPages, listLinks, type Link } from '@/server/traffic';
 import { getAccountRow, listAccounts, toAccountView, type AccountView } from './accounts';
 import { CHANNEL_RULES, type ChannelRule } from './channels';
 import { readCampaignProductId, readCreativeLabels, type CreativeLabel } from './external-reads';
@@ -413,9 +415,20 @@ async function sharedProfileLink(ctx: Ctx, campaignId: string, channel: Channel,
 
 type Destination = { kind: 'landing_page'; landingPageId: string } | { kind: 'external'; url: string; check: Awaited<ReturnType<typeof checkDestination>> };
 
-/** Where a new tracked link points: the campaign's landing page, else the offer's checkout. Network check outside any transaction. */
-async function resolveDestination(ctx: Ctx, campaign: { landingPageId: string | null; offerVersionId: string | null }, override?: string | null): Promise<Destination> {
-  if (!override && campaign.landingPageId) return { kind: 'landing_page', landingPageId: campaign.landingPageId };
+/**
+ * Where a new tracked link points: the campaign's landing page, else the landing page the
+ * campaign's own tracked links already lead to, else the product's published landing page,
+ * else the offer's checkout. Network check outside any transaction.
+ */
+async function resolveDestination(
+  ctx: Ctx,
+  campaign: { id: string; productId: string; landingPageId: string | null; offerVersionId: string | null },
+  override?: string | null,
+): Promise<Destination> {
+  if (!override) {
+    const landingPageId = campaign.landingPageId ?? (await campaignLandingPage(ctx, campaign.id, campaign.productId));
+    if (landingPageId) return { kind: 'landing_page', landingPageId };
+  }
   let url = override ?? null;
   if (!url && campaign.offerVersionId) url = (await getOfferVersion(ctx, campaign.offerVersionId))?.checkoutUrl ?? null;
   if (!url) {
@@ -424,6 +437,14 @@ async function resolveDestination(ctx: Ctx, campaign: { landingPageId: string | 
   const check = await checkDestination(ctx, url);
   if (!check.ok) throw new BlockedError('invalid_destination', `Invalid destination: the page did not open (${check.note ?? `status ${check.status ?? 'unknown'}`}).`);
   return { kind: 'external', url, check };
+}
+
+/** A landing page the owner already chose for this campaign (through a tracked link), else the product's live page. */
+async function campaignLandingPage(ctx: Ctx, campaignId: string, productId: string): Promise<string | null> {
+  const linked = (await listLinks(ctx, { campaignId, status: 'active' })).find((l) => l.destinationKind === 'landing_page' && l.landingPageId);
+  if (linked?.landingPageId) return linked.landingPageId;
+  const live = (await listLandingPages(ctx)).find((p) => p.productId === productId && p.status === 'published' && !p.isDemo);
+  return live?.id ?? null;
 }
 
 export interface CreatedPublication {
@@ -583,7 +604,7 @@ export async function createPublication(ctx: Ctx, raw: CreatePublicationInput): 
       heldStale.push(old.id);
     }
 
-    await setDependencies(ctx, { dependentType: PUBLICATION_SUBJECT, dependentId: pub.id }, dependenciesOf(approved.videoAssetId, revision?.evidenceClaimIds ?? [], creative.campaign.offerVersionId));
+    await setDependencies(ctx, { dependentType: PUBLICATION_SUBJECT, dependentId: pub.id }, dependenciesOf(approved.videoAssetId, revision?.id ?? null, revision?.evidenceClaimIds ?? [], creative.campaign.offerVersionId));
 
     const approval = await requestApproval(ctx, {
       subjectType: PUBLICATION_SUBJECT,
@@ -617,9 +638,14 @@ export async function createPublication(ctx: Ctx, raw: CreatePublicationInput): 
   return result;
 }
 
-function dependenciesOf(videoAssetId: string, claimIds: string[], offerVersionId: string | null): DependencyRef[] {
+/**
+ * What a post relies on. A hold placed on its script revision or its offer holds an approved or
+ * scheduled post at once (core `placeHold`), not only when the release step rechecks it (F2).
+ */
+function dependenciesOf(videoAssetId: string, scriptRevisionId: string | null, claimIds: string[], offerVersionId: string | null): DependencyRef[] {
   return [
     { type: 'asset', id: videoAssetId },
+    ...(scriptRevisionId ? [{ type: 'script_revision' as const, id: scriptRevisionId }] : []),
     ...claimIds.map((id) => ({ type: 'claim' as const, id })),
     ...(offerVersionId ? [{ type: 'offer_version' as const, id: offerVersionId }] : []),
   ];
@@ -714,6 +740,30 @@ async function currentRender(ctx: Ctx, publicationId: string): Promise<Render> {
 }
 
 /**
+ * The release job of a `queued` publication ended (cancelled by a pause or a person, or failed)
+ * before anything was handed to Upload-Post: move it back to `approved`, so it can be released
+ * again deliberately (W3) or edited. Its idempotency key is unchanged, so a later release can
+ * never post twice. A publication already sending is left to reconciliation.
+ */
+export async function reopenUnsentRelease(ctx: Ctx, job: Pick<Job, 'payload' | 'status' | 'error'>): Promise<void> {
+  const id = typeof job.payload.publicationId === 'string' ? job.payload.publicationId : '';
+  const pub = id ? await loadPublication(ctx, id) : null;
+  if (!pub || pub.isAccessTest || pub.status !== 'queued' || pub.providerResult.sent) return;
+  await ctx.db(async () => {
+    const reopened = await patchPublication(ctx, pub.id, { status: 'approved' }, { status: 'queued' });
+    if (!reopened) return;
+    await logActivity(ctx, {
+      workflow: 'distribution',
+      action: 'publication.release_stopped',
+      summary: `The release was stopped before anything was sent (${job.status === 'cancelled' ? 'cancelled' : (job.error ?? 'failed')}). The publication is approved again; release it when ready.`,
+      subjectType: PUBLICATION_SUBJECT,
+      subjectId: pub.id,
+      campaignId: pub.campaignId,
+    });
+  });
+}
+
+/**
  * The render is stale when it is no longer the creative's latest approved render (withdrawn
  * after a price correction, or replaced). Holds the publication and returns the reason.
  */
@@ -794,8 +844,16 @@ export async function approvePublication(ctx: Ctx, id: string, note?: string): P
 
 export async function releasePublication(ctx: Ctx, id: string): Promise<Publication> {
   requireRole(ctx, 'editor');
-  const pub = await requirePublication(ctx, id);
+  let pub = await requirePublication(ctx, id);
   if (pub.isAccessTest) throw new ValidationError('An access test is released when it is started.');
+  if (pub.status === 'queued') {
+    // Queued, but its release job already ended without sending (e.g. cancelled by a pause).
+    const job = await getJobByTaskKey(ctx, `publication.release:${pub.id}:${Number(pub.providerResult.releaseSeq ?? 0)}`);
+    if (job && (job.status === 'cancelled' || job.status === 'failed')) {
+      await reopenUnsentRelease(ctx, job);
+      pub = await requirePublication(ctx, id);
+    }
+  }
   if (['queued', 'publishing', 'scheduled', 'published', 'exported', 'verified'].includes(pub.status)) return pub;
   if (pub.status !== 'approved') {
     throw new BlockedError(

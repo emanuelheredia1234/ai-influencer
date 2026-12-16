@@ -3,8 +3,11 @@
  *
  * Checkout must resolve the product, the offer version, the price and the currency on the
  * server from the landing page version the buyer saw, and fulfilment needs the product's
- * private deliverable. The owning domains do not export these reads, so they live here, in
- * one place, where the coupling is visible. Every function is a SELECT filtered by workspace
+ * private deliverable. These reads stay here, in one place, where the coupling is visible:
+ * they run on the caller's transaction (`tx`), often in public checkout, webhook and system
+ * contexts, where evidence `getProduct` and traffic `getLink` / `listLinks` (which require a
+ * workspace member and open their own `ctx.db`) cannot be used, and they need a few columns
+ * for a batch of ids that no export offers. Every function is a SELECT filtered by workspace
  * id (except `findWorkspaceOfLandingVersion`, the one cross-workspace lookup checkout needs
  * to resolve its workspace, which runs in a system scope). Nothing in this file writes.
  */
@@ -34,6 +37,7 @@ export async function readCheckoutTarget(tx: Tx, workspaceId: string, landingPag
         status: landingPageVersions.status,
         label: landingPageVersions.label,
         landingPageId: landingPageVersions.landingPageId,
+        offerVersionId: landingPageVersions.offerVersionId,
       },
       page: {
         id: landingPages.id,
@@ -48,7 +52,8 @@ export async function readCheckoutTarget(tx: Tx, workspaceId: string, landingPag
     .where(and(eq(landingPageVersions.id, landingPageVersionId), eq(landingPageVersions.workspaceId, workspaceId)))
     .limit(1);
   if (!row) return null;
-  const offer = await readOffer(tx, workspaceId, row.page.offerVersionId);
+  // The offer the buyer's version sells (null on older versions: the page's offer).
+  const offer = await readOffer(tx, workspaceId, row.version.offerVersionId ?? row.page.offerVersionId);
   const product = await readProduct(tx, workspaceId, row.page.productId);
   return { ...row, offer, product };
 }

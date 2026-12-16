@@ -16,7 +16,7 @@ import { listActivity, requireRole, resolveWorkspaceSettings, systemCtx, type Ac
 import { getAttribution, listAttributions, periodBounds, type Attribution } from '@/server/traffic';
 import { readLinkCodes, readProduct, readProductNames } from './external-reads';
 import { reconcileOrder } from './reconcile';
-import { maskCustomerEmail, type Order, type OrderStatus } from './shared';
+import { TEST_PAYMENT_WITHHELD_MESSAGE, maskCustomerEmail, withholdsTestDelivery, type Order, type OrderStatus } from './shared';
 
 export type OrderView = Omit<Order, 'customerEmail' | 'publicToken' | 'intentKey'> & {
   /** Masked, e.g. `j•••@e•••.com`; null when unknown. */
@@ -320,6 +320,8 @@ export interface PublicOrderView {
   /** True when access is granted and a file can be downloaded. */
   canDownload: boolean;
   fileMissing: boolean;
+  /** Why the file is not delivered for a test-mode payment (see withholdsTestDelivery), or null. */
+  withheldReason: string | null;
   /** Where to retry a payment that has not completed (the provider's page), when still open. */
   retryUrl: string | null;
   isTest: boolean;
@@ -367,6 +369,7 @@ export async function getPublicOrder(token: string, opts: { refresh?: boolean; n
   });
   const fileId = extra.entitlement?.assetId ?? extra.product?.deliverableAssetId ?? null;
   const open = order.status === 'awaiting_payment' || order.status === 'failed';
+  const withheld = order.status === 'paid' && withholdsTestDelivery(order, row.ws);
   const notExpired = !order.checkoutExpiresAt || order.checkoutExpiresAt.getTime() > ctx.now().getTime();
   return {
     number: order.number,
@@ -377,8 +380,9 @@ export async function getPublicOrder(token: string, opts: { refresh?: boolean; n
     refundedMinor: order.refundedMinor,
     paidAt: order.paidAt,
     createdAt: order.createdAt,
-    canDownload: order.status === 'paid' && Boolean(extra.entitlement) && Boolean(fileId),
-    fileMissing: order.status === 'paid' && !fileId,
+    canDownload: order.status === 'paid' && !withheld && Boolean(extra.entitlement) && Boolean(fileId),
+    fileMissing: order.status === 'paid' && !withheld && !fileId,
+    withheldReason: withheld ? TEST_PAYMENT_WITHHELD_MESSAGE : null,
     retryUrl: open && notExpired ? order.checkoutUrl : null,
     isTest: order.isTest,
     workspace: { name: row.ws.name, isDemo: row.ws.isDemo, timezone: resolveWorkspaceSettings(row.ws.settings).timezone },

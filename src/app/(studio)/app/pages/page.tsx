@@ -73,7 +73,7 @@ export default async function PagesPage() {
                   />
                   <TextField name="slug" label="Page address" optional hint="Lowercase, e.g. monday-map. Empty: made from the product name." spellCheck={false} autoCapitalize="none" />
                 </div>
-                <ContentFields samples={[]} />
+                <ContentFields samples={[]} samplesLater />
                 <p className="text-sm text-slate">Sample images can be added in the next version, once the page knows its product.</p>
                 <div>
                   <SubmitButton icon="plus" pendingLabel="Creating…">

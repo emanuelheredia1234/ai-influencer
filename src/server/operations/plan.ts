@@ -6,8 +6,9 @@
  */
 import { z } from 'zod';
 import { formatMoney } from '@/lib/money';
-import { addDays, formatPeriod } from '@/lib/time';
+import { formatPeriod } from '@/lib/time';
 import type { BudgetSummary, Ctx } from '@/server/core';
+import { pilotSchedule } from '@/server/creative';
 import { generateJson, isLlmError } from '@/server/providers/llm';
 import type { PreviewPlan, PreviewReason } from './types';
 
@@ -86,7 +87,7 @@ export function planCandidates(f: PlanFacts): PlanCandidate[] {
     {
       key: 'compare_approaches',
       title: 'Compare the two approaches',
-      reason: `Five more of each over four weeks, price and destination stable, at up to ${money(f.clipCostMinor)} per clip.`,
+      reason: `Five more of each over four weeks (tours lead in weeks 1 and 3, worked examples in weeks 2 and 4), price and destination stable, at up to ${money(f.clipCostMinor)} per clip.`,
       estimatedCostMinor: (PLANNED_CLIPS - PILOT_CLIPS) * f.clipCostMinor,
     },
   );
@@ -156,7 +157,9 @@ const PLAN_SYSTEM = [
 export async function buildPlan(ctx: Ctx, facts: PlanFacts, opts: { jobId?: string | null; signal?: AbortSignal } = {}): Promise<PreviewPlan> {
   const candidates = planCandidates(facts);
   const { ceilingMinor, basis } = costCeiling(facts);
-  const stopDate = addDays(ctx.now(), PLAN_DAYS).toISOString().slice(0, 10);
+  // K1: the four-week pilot, its stop date and when the reporting window closes (code, not the model).
+  const schedule = pilotSchedule(ctx.now(), ctx.workspace.settings.attributionWindowDays);
+  const stopDate = schedule.stopDate;
   const brief = {
     product: facts.productName,
     offer: { title: facts.offerTitle, task: facts.offerTask },
@@ -208,6 +211,8 @@ export async function buildPlan(ctx: Ctx, facts: PlanFacts, opts: { jobId?: stri
     costCeilingMinor: ceilingMinor,
     reason: output?.summary ?? fallbackSummary,
     stopDate,
+    weeks: schedule.weeks,
+    reportingWindowClosesOn: schedule.reportingWindowClosesOn,
     summary: output?.summary ?? fallbackSummary,
     currency: facts.currency,
     ceilingBasis: basis,

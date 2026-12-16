@@ -46,7 +46,7 @@ export interface ConsoleTiles {
 
 export async function consoleTiles(ctx: Ctx): Promise<ConsoleTiles> {
   requireRole(ctx, 'viewer');
-  const period = resolvePeriod(ctx, null);
+  const period = await resolvePeriod(ctx, null);
   const feed = await orderFeedHealth(ctx);
   const sales = await salesSummary(ctx, { period });
   const observable = feed.status !== 'missing' || sales.byCurrency.some((f) => f.paidOrders > 0);

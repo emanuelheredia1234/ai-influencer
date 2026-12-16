@@ -38,6 +38,7 @@ import {
   settleCost,
   upsertAttention,
   type Ctx,
+  type Job,
   type JobOutcome,
   type JobRun,
 } from '@/server/core';
@@ -150,7 +151,8 @@ export async function requestRender(ctx: Ctx, scriptRevisionId: string): Promise
       .where(and(eq(renders.workspaceId, ctx.workspaceId), eq(renders.scriptRevisionId, revision.id), inArray(renders.status, ['queued', 'rendering'])))
       .limit(1),
   );
-  if (inFlight[0]) return { render: inFlight[0], blocked: false, hold: null };
+  // A render whose job already ended (renders from before job-ended clean-up existed) is closed first.
+  if (inFlight[0] && !(await closeIfJobEnded(ctx, inFlight[0]))) return { render: inFlight[0], blocked: false, hold: null };
 
   const { presenterId } = await assertRenderable(ctx, revision);
   const renderer = await rendererFor(ctx);
@@ -446,6 +448,49 @@ export async function runRenderJob(ctx: Ctx, payload: Record<string, unknown>, r
   return { status: 'succeeded', result: { renderId: render.id, renderHash: output.outputSha256 } };
 }
 
+/**
+ * The `render.run` job ended without the handler closing the render: cancelled before it
+ * started (a pause, or `cancelJob`), its worker died mid-render (lease reclaimed), or the handler
+ * threw until its attempt ran out. Close the render so the creative can be rendered again, and
+ * free the money: nothing is owed before the renderer started; once the render was running its
+ * actual cost is unknown, so the assumed clip cost is kept, as for any failed render (B6, R2).
+ * Idempotent: a render the handler already closed is left alone.
+ */
+export async function closeRenderOfEndedJob(ctx: Ctx, job: Pick<Job, 'id' | 'status' | 'payload' | 'error'>): Promise<void> {
+  const renderId = typeof job.payload.renderId === 'string' ? job.payload.renderId : '';
+  const render = await getRender(ctx, renderId);
+  if (!render || render.jobId !== job.id || (render.status !== 'queued' && render.status !== 'rendering')) return;
+  const reason = job.error ?? (job.status === 'cancelled' ? 'Cancelled.' : 'The job stopped.');
+  if (render.status === 'queued') {
+    await releaseIfActive(ctx, render, `The render did not start: ${reason}`);
+    await finish(ctx, render, { status: job.status === 'cancelled' ? 'cancelled' : 'failed', error: reason.slice(0, 500), completedAt: ctx.now(), actualCostMinor: null }, {
+      action: job.status === 'cancelled' ? 'render.cancelled' : 'render.failed',
+      summary: `The render did not start (${reason.replace(/\.$/, '')}). Nothing was spent; its reservation was released. Request it again when ready.`,
+    });
+    return;
+  }
+  const kept = ctx.workspace.settings.assumedClipCostMinor;
+  if (render.costReservationId) {
+    try {
+      await settleCost(ctx, render.costReservationId, { actualMinor: kept, memo: `Render ${render.id} stopped without a result` });
+    } catch (error) {
+      if (!(error instanceof ConflictError)) throw error;
+    }
+  }
+  await finish(ctx, render, { status: 'failed', error: `The render stopped without a result: ${reason}`.slice(0, 500), actualCostMinor: kept, completedAt: ctx.now() }, {
+    action: 'render.failed',
+    summary: `The render stopped without a result (${reason.replace(/\.$/, '')}). Its actual cost is unknown, so the assumed clip cost (${formatMoney(kept, ctx.workspace.settings.currency)}) is kept. Request it again when ready.`,
+    detail: { actualCostMinor: kept, jobId: job.id },
+  });
+}
+
+async function closeIfJobEnded(ctx: Ctx, render: Render): Promise<boolean> {
+  const job = render.jobId ? await getJob(ctx, render.jobId) : null;
+  if (!job || (job.status !== 'failed' && job.status !== 'cancelled')) return false;
+  await closeRenderOfEndedJob(ctx, job);
+  return true;
+}
+
 /* ───────────── cancel, approve, reject ───────────── */
 
 /** Cancel a queued or running render. A queued one releases its reservation at once. */
@@ -455,7 +500,8 @@ export async function cancelRender(ctx: Ctx, renderId: string): Promise<Render> 
   if (!render) throw new NotFoundError('Render');
   if (render.status !== 'queued' && render.status !== 'rendering') return render;
   if (render.jobId) {
-    const { outcome } = await cancelJob(ctx, render.jobId, 'Render cancelled by a person.');
+    const { job, outcome } = await cancelJob(ctx, render.jobId, 'Render cancelled by a person.');
+    if (outcome === 'already_finished' && (job.status === 'failed' || job.status === 'cancelled')) await closeRenderOfEndedJob(ctx, job);
     if (outcome !== 'cancelled') return (await getRender(ctx, renderId))!;
   }
   await releaseIfActive(ctx, render, 'The render was cancelled before it started.');

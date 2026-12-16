@@ -19,8 +19,11 @@ export const COMPARISON_WORKSPACE_SLUG = 'presenter-comparison-sample';
 export const DEMO_OWNER_EMAIL = 'sample-owner@demo.invalid';
 export const DEMO_OWNER_NAME = 'Sample owner';
 
-/** Activity entry written last: its presence means the seed finished. */
-export const DEMO_SEEDED_ACTION = 'demo.seeded';
+/**
+ * Activity entries written first and last: between them the seed is running, and the job
+ * queue keeps general workers away from the sample (core reads them too).
+ */
+export { DEMO_SEEDED_ACTION, DEMO_SEEDING_ACTION } from '@/server/core';
 
 /**
  * A crashed seed leaves a workspace without the completion entry. Younger than this, another

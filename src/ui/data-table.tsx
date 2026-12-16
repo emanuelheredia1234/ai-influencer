@@ -151,7 +151,7 @@ export function DataTable<T>({
   }
   return (
     // Focusable so the sideways scroll also works from the keyboard.
-    <div className={cx('overflow-x-auto overscroll-x-contain', className)} data-table="scroll" role="region" aria-label={caption} tabIndex={0}>
+    <div className={cx('relative overflow-x-auto overscroll-x-contain', className)} data-table="scroll" role="region" aria-label={caption} tabIndex={0}>
       {table}
     </div>
   );

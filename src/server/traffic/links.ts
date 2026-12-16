@@ -5,7 +5,7 @@
 import { and, desc, eq, inArray, max, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { withSystem } from '@/db/client';
-import { clicks, landingPages, links } from '@/db/schema';
+import { clicks, landingPages, links, workspaces } from '@/db/schema';
 import type { UtmFields } from '@/db/types';
 import { BlockedError, ConflictError, NotFoundError, ValidationError, isAppError } from '@/lib/errors';
 import { newId, slugify } from '@/lib/ids';
@@ -285,17 +285,22 @@ export async function createLink(ctx: Ctx, raw: CreateLinkInput): Promise<Link> 
 }
 
 /** Public lookup for the redirect: a link by its slug, in any workspace. */
-export async function getLinkBySlug(slug: string): Promise<(Link & { landingPageSlug: string | null; landingPageStatus: string | null }) | null> {
+export async function getLinkBySlug(
+  slug: string,
+): Promise<(Link & { landingPageSlug: string | null; landingPageStatus: string | null; workspaceIsDemo: boolean }) | null> {
   const clean = slug.toLowerCase();
   if (!SLUG_RE.test(clean)) return null;
   return withSystem(async (tx) => {
     const [row] = await tx
-      .select({ link: links, landingPageSlug: landingPages.slug, landingPageStatus: landingPages.status })
+      .select({ link: links, landingPageSlug: landingPages.slug, landingPageStatus: landingPages.status, workspaceIsDemo: workspaces.isDemo })
       .from(links)
+      .innerJoin(workspaces, eq(workspaces.id, links.workspaceId))
       .leftJoin(landingPages, and(eq(landingPages.id, links.landingPageId), eq(landingPages.workspaceId, links.workspaceId)))
       .where(eq(links.slug, clean))
       .limit(1);
-    return row ? { ...row.link, landingPageSlug: row.landingPageSlug, landingPageStatus: row.landingPageStatus } : null;
+    return row
+      ? { ...row.link, landingPageSlug: row.landingPageSlug, landingPageStatus: row.landingPageStatus, workspaceIsDemo: row.workspaceIsDemo }
+      : null;
   });
 }
 

@@ -1,7 +1,6 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { getPageCtx } from '@/app/(studio)/app/_lib/ctx';
-import { randomToken } from '@/lib/ids';
 import { formatMoney, minorUnitDigits, parseMoney } from '@/lib/money';
 import { getOrder, getOrderTrace, refundableMinor, type TraceEntry } from '@/server/commerce';
 import {
@@ -62,7 +61,11 @@ export default async function OrderPage({
   const requested = rawRefund ? parseMoney(rawRefund, order.currency) : null;
   const refundAmount = requested !== null && requested > 0 && requested <= refundable ? requested : null;
   const refundInvalid = rawRefund !== undefined && refundAmount === null;
-  const requestKey = randomToken(16);
+  // Derived from what is already refunded: confirming the same review twice (a second click, the
+  // back button, a stale tab) is one refund; after it the refunded total changes, so the key does.
+  const requestKey = `refund-${order.refundedMinor}-${refundAmount ?? 0}`;
+  const rawRefunded = Array.isArray(query.refunded) ? query.refunded[0] : query.refunded;
+  const refundedNow = rawRefunded && /^\d{1,12}$/.test(rawRefunded) ? Number(rawRefunded) : null;
 
   const traceColumns: Column<TraceEntry>[] = [
     { key: 'when', header: 'When', cell: (t) => <Timestamp at={t.at} timeZone={tz} /> },
@@ -81,6 +84,12 @@ export default async function OrderPage({
         description={detail.productName ?? undefined}
       />
       <div className="space-y-4">
+        {refundedNow !== null && isOwner ? (
+          <Callout tone="success" title={`Refunded ${formatMoney(refundedNow, order.currency)}`}>
+            The refund was sent. Refunded in total: {formatMoney(order.refundedMinor, order.currency)}. It may take a moment to show
+            here if the provider confirms it later.
+          </Callout>
+        ) : null}
         {order.failureReason && !paid ? (
           <Callout tone="held" title="The payment was not accepted">
             {order.failureReason === 'payment_declined'

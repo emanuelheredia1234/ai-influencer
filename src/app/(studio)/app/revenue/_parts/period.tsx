@@ -1,15 +1,15 @@
 import Link from 'next/link';
-import { formatPeriod, isPeriod, nextPeriod, periodOf } from '@/lib/time';
+import { formatPeriod, isPeriod, nextPeriod } from '@/lib/time';
 import type { Ctx } from '@/server/core';
-import { previousPeriod } from '@/server/measurement';
+import { currentPeriod, previousPeriod } from '@/server/measurement';
 import { Icon } from '@/ui';
 
 type Params = Record<string, string | string[] | undefined>;
 
-/** The `?period=YYYY-MM` of a page, or the current month in the workspace time zone. */
-export function periodParam(ctx: Ctx, params: Params): { period: string; current: string } {
+/** The `?period=YYYY-MM` of a page, or the current month (a sample's own month, see `currentPeriod`). */
+export async function periodParam(ctx: Ctx, params: Params): Promise<{ period: string; current: string }> {
   const raw = Array.isArray(params.period) ? params.period[0] : params.period;
-  const current = periodOf(ctx.now(), ctx.workspace.settings.timezone);
+  const current = await currentPeriod(ctx);
   return { period: raw && isPeriod(raw) ? raw : current, current };
 }
 

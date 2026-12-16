@@ -5,6 +5,7 @@ import { getOfferVersion } from '@/server/evidence';
 import { Card, ConfirmButton, DataTable, EvidenceLabel, KeyValueRows, Money, StatTiles, Timestamp, type Column } from '@/ui';
 import { setCampaignStatusAction } from '../actions';
 import { OUTCOME_LABEL } from '../_lib';
+import { PilotWeeks } from '../_parts/pilot-weeks';
 
 type Priority = NonNullable<CampaignDetail['plan']>['priorities'][number];
 
@@ -96,6 +97,11 @@ export async function OverviewTab({ ctx, campaign }: { ctx: Ctx; campaign: Campa
             <EvidenceLabel kind="modeled" />
           </div>
           <DataTable caption="Plan priorities" columns={planColumns} rows={plan.priorities} rowKey={(p) => p.title} />
+        </Card>
+      ) : null}
+      {plan?.weeks?.length ? (
+        <Card title="Four-week pilot" padded={false}>
+          <PilotWeeks weeks={plan.weeks} reportingWindowClosesOn={plan.reportingWindowClosesOn} />
         </Card>
       ) : null}
 

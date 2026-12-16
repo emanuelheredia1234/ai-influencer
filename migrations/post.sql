@@ -80,10 +80,13 @@ BEGIN
           || 'USING (id = current_setting(''app.workspace_id'', true)) '
           || 'WITH CHECK (id = current_setting(''app.workspace_id'', true))';
       ELSIF t.name = 'users' THEN
-        -- A workspace can read the identities of its own members, nothing else.
+        -- A workspace can read the identities of its own members, nothing else. Every account
+        -- is a viewer of the sample workspaces, so there only the sample's own users are visible.
         EXECUTE 'CREATE POLICY ws_isolation ON public.users FOR SELECT TO studio_app '
           || 'USING (id IN (SELECT m.user_id FROM public.memberships m '
-          || 'WHERE m.workspace_id = current_setting(''app.workspace_id'', true)))';
+          || 'WHERE m.workspace_id = current_setting(''app.workspace_id'', true)) '
+          || 'AND (users.is_demo OR NOT EXISTS (SELECT 1 FROM public.workspaces w '
+          || 'WHERE w.id = current_setting(''app.workspace_id'', true) AND w.is_demo)))';
       END IF;
       -- Any other table without workspace_id (e.g. sessions) has no policy: studio_app is denied.
     END IF;

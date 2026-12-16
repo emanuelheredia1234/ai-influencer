@@ -117,6 +117,9 @@ requireRole(ctx, 'owner' | 'editor'): void    // throws ForbiddenError (viewer i
   `workspace_id = current_setting('app.workspace_id', true)` policy on every table that has a
   `workspace_id` column. If the database does not allow creating the `studio_app` role the
   app runs with application-level scoping only and says so on Settings → Connections.
+  `users` is readable only for members of the scoped workspace, and in a sample (demo)
+  workspace, where every account is a viewer, only the sample's own users. `RLS_MODE=off`
+  (diagnostics only) is ignored when `NODE_ENV=production`.
 
 ## 5. Conventions
 
@@ -167,7 +170,7 @@ logAccess({ workspaceId, actorType, actorId, resourceType, resourceId, action, d
 // storage.ts  — private object storage; drivers: fs (dev), db (default when DATABASE_URL is set)
 createAsset(ctx, { kind, label, bytes, mime, productId?, publicOk?, rightsGrantId?, sourceVersionId?, pageNo?, meta? }): Asset
 readAsset(ctx, assetId, { purpose }): { asset, bytes }      // denies + logs cross-workspace access
-readPublicAsset(assetId): { asset, bytes } | null           // only assets with publicOk = true
+readPublicAsset(assetId, { now? }): { asset, bytes } | null // only publicOk assets; a sample page also needs its grant active and unexpired
 putObject / getObject / deleteObject                         // keys are `${workspaceId}/…`
 
 // jobs.ts
@@ -178,6 +181,7 @@ type JobOutcome = { status: 'succeeded'; result? } | { status: 'retry'; error; d
 runPendingJobs({ max?, types?, workspaceId? }): number    // drain synchronously (tests, seed, cron)
 startWorker() / stopWorker()
 cancelJob(ctx, jobId) ; cancelMarketingJobs(ctx, reason)
+registerJobEndedHook(type, hook)   // hook(ctx, job) after a job of `type` ends failed or cancelled (see below)
 
 // budget.ts — REQUIREMENTS §9, F4
 approveBudget(ctx, { period, capMinor, fixedMinor })        // owner only; a month has no budget until approved
@@ -188,6 +192,14 @@ settleCost(ctx, reservationId, { actualMinor, memo? })      // reserved → spen
 releaseReservation(ctx, reservationId, reason)
 recordAiSpend(ctx, micros)
 ```
+
+A job can end without its handler finishing the work: cancelled before it started (a pause or
+`cancelJob`), its worker died (the lease is reclaimed and attempts are spent), or its handler
+kept throwing. The owning domain registers a `JobEndedHook` for such types; core runs it after
+the queue's change has committed, in a system context. Hooks are idempotent. `render.run`
+closes the render (released before it started; once running, the assumed clip cost is settled
+because the actual cost is unknown) and `publication.release` moves an unsent `queued`
+publication back to `approved` (same idempotency key).
 
 `reserveCost` is one conditional `UPDATE budgets SET reserved_minor = reserved_minor + $x WHERE
 … AND fixed_minor + reserved_minor + spent_minor + ceil(ai_spend_micros/10000.0) + $x <= cap_minor
@@ -240,8 +252,12 @@ credentials" (I3).
 
 Credentials (`providers/credentials.ts`): `resolveCredential(ctx, provider)` returns the
 workspace's own key (stored encrypted in `connected_accounts`, entered on Settings →
-Connections) or else the deployment's environment variable; it returns `null` for demo
-workspaces, which is what forces the simulator there. Adapters never read `process.env`
+Connections) or else, only for the deployment's own workspace
+(`workspaces.uses_deployment_keys`, set by the system for the first account's workspace and
+never by a user), the deployment's environment variable. A workspace created later through open
+sign-up (`ALLOW_SIGNUP`) never inherits the operator's keys, so it cannot see the operator's
+Upload-Post profiles or create checkouts in the operator's Stripe account. It returns `null`
+for demo workspaces, which is what forces the simulator there. Adapters never read `process.env`
 for keys directly. Each provider directory exports `describe<X>Connection(ctx):
 Promise<ConnectionStatus>` (`providers/types.ts`). Simulators keep durable state in the
 `simulator_records` table (`src/db/schema/providers.ts`), never in process memory, so a
@@ -296,6 +312,11 @@ dependencies. Render = reserve cost → frames (canvas) → FFmpeg → assets �
 review checklist (automated + human). Export package (zip). Approvals for script and render.
 Routes: `/app/campaigns`, `/app/campaigns/new`, `/app/campaigns/[id]/…`, `/app/presenters`.
 
+A campaign plan (`CampaignPlan`) carries the four-week pilot of K1 (`weeks`: Baseline 2 tours /
+1 worked example, Compare 1/2, Investigate 2/1, Decide 1/2, written by code via
+`pilotSchedule`) and `reportingWindowClosesOn` = stop date + the workspace's click
+(attribution) window (I1). The coordinator plan and the default plan both use it.
+
 A script revision can be approved only if every referenced claim is usable, no scene uses an
 asset that is not `publicOk`, the disclosure label is present from the first scene, and no
 scene states the price while price copy is suppressed. A render starts only from an approved
@@ -309,14 +330,31 @@ reconciliation by request ID before any retry, unclear → hold for human review
 scheduling. Export mode with manual verification. Platform metrics import. Reply drafts.
 Routes: `/app/publish`, `/app/publish/accounts`, `/app/publish/[id]`.
 
+A platform row that Upload-Post reports as failed with an unknown outcome (`retry:
+'after_reconcile'`, e.g. `upload_interrupted`) is not a refusal: the publication becomes
+`unclear`, is held (`outcome_unclear`) and gets the `publication_unclear` review item; nothing
+is re-sent. Only refusals that are known not to have posted say "Nothing was posted".
+
 Publication content hash = hash of `{ postText, title, renderHash, connectedAccountId, channel,
 placement, linkId, scheduledAt, disclosure, platformOptions }`.
 
 ### traffic (A1–A7, X2–X4, F3)
 Tracked links and `/go/<slug>` redirect (click ID, bot/preview flagging, redirect even if
 logging fails). Landing pages and versions, consent, sessions, beacons. Attribution rule
-`last-click-7d.v1`. Page experiments with a stopping rule, exposure logging and rollback.
+`last-click-7d.v1`; a session keeps the consent mode it answered under, so a later settings
+change does not re-judge it. The beacon (`/api/t`) is size-capped and rate-limited per address
+and per address + session (in-memory token buckets, `traffic/rate-limit.ts`). Page
+experiments with a stopping rule, exposure logging and rollback.
 Routes: `/go/[slug]`, `/p/[slug]`, `/api/t`, `/app/links`, `/app/pages`, `/app/experiments`.
+
+Each landing page version records the offer version it sells (`landing_page_versions.
+offer_version_id`; null on older rows = the page's offer). Publishing a version moves the page
+to that offer, so when an offer is replaced the same page (slug, links, posts) is put back on
+sale by saving a new version (it uses the product's current offer) and publishing it; rollback
+refuses a version of a replaced offer. When an offer version is superseded, every published
+page still selling it gets a `landing_offer_replaced` queue item (evidence `onOfferSuperseded`).
+Visitors of a finished sample workspace are recorded as test traffic (clicks classified
+`test`, sessions `is_test`), so the sample's figures never drift.
 
 ### commerce (O1–O9, T1, release 03)
 Checkout start (server-resolved price), Stripe and mock providers, webhook intake (verify →
@@ -335,6 +373,11 @@ presenter comparison, diagnostics, next-step recommendation (disabled when the o
 missing or quiet), monthly ledger, break-even. Routes: `/app/revenue`, `/app/budget`,
 `/app/portfolio`.
 
+The presenter comparison names a lead only between comparable presenters (same angles for the
+same products; P4, H3): otherwise the leader entry has `comparable: false` and its
+`differences`. Its `decision` (H4) states spend used and remaining for the period and proposes a
+comparable follow-up (two clips per presenter for the top two) when it fits, else `hold`.
+
 ### operations (W1–W3, Q1–Q4, S4, K1–K3)
 "Build campaign preview" pipeline, coordinator plan, weekly review, owner queue page, pause
 control, permissions and automation scopes, members, connections, activity.
@@ -351,10 +394,12 @@ offer. Routes: `/app/ideas`, `/s/[slug]`.
 - **Script revision**: `draft → approved | rejected`; a new revision supersedes the previous;
   `on_hold` via holds. Editing = new revision (approval never carries over).
 - **Render**: `queued → rendering → succeeded | failed | cancelled`; `blocked` when the budget
-  or a gate refuses it (no cost incurred).
+  or a gate refuses it (no cost incurred). A render whose job ended without finishing is closed
+  by the `render.run` ended-hook (§6, jobs).
 - **Publication**: `draft → awaiting_approval → approved → queued → publishing → published →
   verified`; `scheduled` (cancellable) ; `exported → verified`; `failed`; `unclear` (provider
-  timed out and reconciliation could not confirm — held for a person); `on_hold`.
+  timed out and reconciliation could not confirm, or the provider reported an unknown outcome —
+  held for a person); `on_hold`. `queued → approved` when the release job ends before sending.
 - **Order**: `pending → awaiting_payment → paid`; `failed`, `expired`, `cancelled`.
   Refund totals live in `refundedMinor`; refunds never change `paidAt`.
 - **Job**: `queued → running → succeeded | failed`; `held`; `cancelled`.
@@ -369,16 +414,29 @@ offer. Routes: `/app/ideas`, `/s/[slug]`.
 | `quality.check` | marketing | quality |
 | `publication.release`, `publication.poll`, `publication.reconcile`, `metrics.import` | marketing | distribution |
 | `experiment.evaluate`, `review.weekly` | marketing | measurement |
+| `publication.guard` (cancels a scheduled post on pause, hold or source change) | essential | distribution |
 | `payment.process_event`, `order.reconcile`, `delivery.send`, `feed.import` | essential | commerce |
 | `retention.sweep`, `feed.watch` | essential | system |
 
 Pausing a workspace cancels queued marketing jobs and requests cancellation of running ones.
-Essential jobs keep running.
+Essential jobs keep running. Ended-hooks (§6) put the subjects of cancelled jobs (renders,
+queued publications) in a state from which the work can be started again deliberately.
 
 ## 11. Security
 
-- Uploads: size cap, extension + magic-byte check, parse with limits and timeouts, store
-  privately under the workspace prefix, never serve by raw key.
+- Uploads: size cap, extension + magic-byte check, content scan (`media/scan.ts`: the EICAR
+  test signature; PDF JavaScript, launch actions, embedded files and rich media, also inside
+  compressed streams and behind `#xx` name escapes; DOCX macros, ActiveX and embedded
+  programs), parse with limits and timeouts, store privately under the workspace prefix, never
+  serve by raw key. There is no anti-virus engine; a deployment that needs one adds it in front.
+- Request bodies: anonymous POST routes (`/api/t`, `/api/checkout`, the three webhooks) read
+  the body with `readBodyText` (`src/lib/body.ts`), which stops and answers 413 once the limit
+  is passed, also for chunked bodies without a Content-Length.
+- Response headers (`next.config.ts`): `Content-Security-Policy: frame-ancestors 'self'` (plus
+  replit.com only in the Replit workspace preview), `X-Content-Type-Options: nosniff`,
+  `Referrer-Policy: strict-origin-when-cross-origin`; no `X-Powered-By`.
+- Roles on public pages: a simulated payment in a real workspace needs a signed-in owner or
+  editor of that workspace (viewers are read-only everywhere).
 - URL import: http/https only; DNS-resolved address must be public (block loopback, private,
   link-local, metadata, IPv6 equivalents) on every redirect hop; size/time caps; optional
   per-workspace host allowlist.
@@ -443,17 +501,22 @@ Copy: plain, specific, no hype. Say what happened and what the owner can do next
 | Variable | Purpose | Default |
 |---|---|---|
 | `DATABASE_URL` | Postgres connection | embedded PGlite in `.data/pglite` |
-| `APP_SECRET` | signing + encryption key (≥ 32 chars) | generated into `.data/app-secret` in dev |
+| `APP_SECRET` | signing + encryption key (≥ 32 chars) | generated once and stored in the database (Settings → Connections reports it) |
 | `APP_URL` | public base URL | derived from Replit env or request |
 | `ALLOW_SIGNUP` | allow new workspaces after the first account | `false` |
 | `LLM_PROVIDER`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `LLM_MODEL` | model adapter | simulator |
+| `LLM_PRICE_OVERRIDES` | JSON array of model price rows added to or replacing the built-in table | built-in prices |
 | `UPLOAD_POST_API_KEY` | publishing | simulator |
+| `UPLOAD_POST_WEBHOOK_SECRET` | verifies Upload-Post webhook deliveries | none (`/api/webhooks/upload-post` answers 503) |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | payments | mock checkout |
 | `EMAIL_PROVIDER`, `RESEND_API_KEY`, `EMAIL_FROM` | delivery email | log |
 | `STORAGE_DRIVER`, `STORAGE_DIR` | `db` or `fs` | `db` with Postgres, `fs` with PGlite |
 | `RUN_WORKER` | run the job worker in the web process | `true` |
+| `WORKER_MAX_IDLE_MS` | longest sleep of an idle worker between checks for due jobs | `600000` |
 | `FFMPEG_PATH` | FFmpeg binary | `ffmpeg` on PATH |
 | `SEED_DEMO` | create the demo workspace on first boot | `true` |
+| `PORT` | HTTP port (also used for `appUrl()` when neither `APP_URL` nor Replit variables are set) | `3000` |
+| `RLS_MODE` | diagnostics only: `off` disables row-level security outside production | unset (RLS on) |
 
 Also read: `APP_ALLOWED_ORIGINS` (extra hosts allowed to call Server Actions, e.g. a custom
 domain), `DATABASE_POOL_MAX` (default 10), `AUTO_MIGRATE` (default `true`: migrations run on

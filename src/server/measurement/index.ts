@@ -38,4 +38,4 @@ export {
   type LinkedShare,
   type StepReading,
 } from './calc';
-export { previousPeriod, resolvePeriod } from './month';
+export { currentPeriod, previousPeriod, resolvePeriod } from './month';

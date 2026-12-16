@@ -442,7 +442,7 @@ function Decision({ rec }: { rec: Recommendation }) {
 /** Revenue dashboard (REQUIREMENTS M1–M5, X1, X3, K2). */
 export default async function RevenuePage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const ctx = await getPageCtx();
-  const { period, current } = periodParam(ctx, await searchParams);
+  const { period, current } = await periodParam(ctx, await searchParams);
   const dash = await dashboard(ctx, { period });
   const rec = await recommendation(ctx, { period });
 
@@ -458,6 +458,19 @@ export default async function RevenuePage({ searchParams }: { searchParams: Prom
         {!dash.feed.salesRecommendationsAllowed && dash.feed.status !== 'missing' ? (
           <Callout tone="warning" title="The order feed needs a check">
             {dash.feed.reason}
+          </Callout>
+        ) : null}
+        {dash.testOrders > 0 ? (
+          <Callout
+            tone="info"
+            title={`${dash.testOrders} test payment${dash.testOrders === 1 ? '' : 's'} not counted`}
+            action={
+              <LinkButton href="/app/orders" variant="secondary">
+                See orders and their sources
+              </LinkButton>
+            }
+          >
+            A test payment moves no money, so it is left out of every figure here. Orders lists it with the link it came from.
           </Callout>
         ) : null}
         {dash.currencies.map((c) => (

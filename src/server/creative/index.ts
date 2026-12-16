@@ -4,6 +4,8 @@ export {
   createCreative,
   defaultPlan,
   getCampaign,
+  PILOT_WEEKS,
+  pilotSchedule,
   getCreative,
   listCampaigns,
   listCreatives,

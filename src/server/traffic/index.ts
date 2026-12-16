@@ -35,6 +35,7 @@ export {
   type LandingPageVersion,
 } from './landing';
 export { loadPublicLanding, pageMayShowAsset, type PublicLanding } from './public-page';
+export { BEACON_LIMITS, beaconClientKey, resetBeaconLimiter, takeBeaconToken, type BeaconAction } from './rate-limit';
 export {
   CONSENT_COOKIE,
   SESSION_COOKIE,

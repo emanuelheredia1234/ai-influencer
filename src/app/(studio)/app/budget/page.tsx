@@ -141,7 +141,7 @@ function BreakEvenCard({ view }: { view: BudgetView }) {
 /** Budget, ledger and break-even (REQUIREMENTS B1–B7, Q4). */
 export default async function BudgetPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const ctx = await getPageCtx();
-  const { period, current } = periodParam(ctx, await searchParams);
+  const { period, current } = await periodParam(ctx, await searchParams);
   const view = await budgetView(ctx, period);
   const isOwner = ctx.actor.role === 'owner';
   const tz = ctx.workspace.settings.timezone;

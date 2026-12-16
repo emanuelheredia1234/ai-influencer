@@ -5,6 +5,7 @@
  */
 import { unzipSync } from 'fflate';
 import { ValidationError } from '@/lib/errors';
+import { scanUpload } from './scan';
 
 export type FileKind =
   | 'pdf'
@@ -175,9 +176,10 @@ function listKinds(kinds: readonly FileKind[]): string {
 }
 
 /**
- * Gate for every upload: size cap, magic-byte type, and agreement between the bytes and the
- * file name's extension. Returns what the bytes are; throws a ValidationError that can be shown
- * to the person who chose the file.
+ * Gate for every upload: size cap, magic-byte type, agreement between the bytes and the file
+ * name's extension, and a content scan (scan.ts: malware test signature, active PDF/DOCX
+ * content). Returns what the bytes are; throws a ValidationError that can be shown to the
+ * person who chose the file.
  */
 export function assertUploadAllowed(bytes: Uint8Array, filename: string, rule: UploadRule): SniffResult {
   if (bytes.length === 0) throw new ValidationError('The file is empty. Choose a file that has content.', { reason: 'empty' });
@@ -211,6 +213,13 @@ export function assertUploadAllowed(bytes: Uint8Array, filename: string, rule: U
       `The file name ends in .${ext}, but the content is ${KIND_LABEL[sniffed.kind]}. Rename it to .${sniffed.ext} or upload the right file.`,
       { reason: 'extension_mismatch', detected: sniffed.kind, extension: ext },
     );
+  }
+  const finding = scanUpload(bytes, sniffed.kind);
+  if (finding) {
+    throw new ValidationError(`This file was refused: it contains ${finding.what}. Upload a copy without it (for a PDF, print it to a new PDF).`, {
+      reason: finding.reason,
+      detected: sniffed.kind,
+    });
   }
   return sniffed;
 }

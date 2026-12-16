@@ -8,6 +8,7 @@ import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { withSystem } from '@/db/client';
 import { orders, workspaces } from '@/db/schema';
+import type { Role } from '@/db/types';
 import { ConflictError, ForbiddenError, NotFoundError } from '@/lib/errors';
 import { systemCtx, type Ctx } from '@/server/core';
 import { getMockSession, mockExpire, mockFail, mockPay, type MockPaymentEvent } from '@/server/providers/payments';
@@ -32,20 +33,22 @@ export interface MockCheckoutView {
   workspace: { name: string; isDemo: boolean; timezone: string };
   /**
    * Whether this visitor may complete the simulated payment. In the sample workspace anyone
-   * may; in a real workspace only a signed-in member of it (testing the flow before Stripe is
-   * connected), so a visitor cannot get the paid file through a simulated payment.
+   * may; in a real workspace only a signed-in owner or editor of it (testing the flow before
+   * Stripe is connected), so neither a visitor nor a read-only viewer can mark an order paid.
    */
   payAllowed: boolean;
 }
 
-/** Who is looking at the test checkout: the workspace of their signed-in session, if any. */
+/** Who is looking at the test checkout: the workspace and role of their signed-in session, if any. */
 export interface MockCheckoutViewer {
   workspaceId: string | null;
+  role: Role | null;
 }
 
 function mayPay(order: { workspaceId: string }, isDemo: boolean, viewer: MockCheckoutViewer | undefined): boolean {
   if (isDemo || viewer === undefined) return true;
-  return viewer.workspaceId === order.workspaceId;
+  // Paying changes state (entitlement, delivery, ledger): viewers are read-only.
+  return viewer.workspaceId === order.workspaceId && (viewer.role === 'owner' || viewer.role === 'editor');
 }
 
 const ORDER_ID = z.string().regex(/^ord_[a-z2-7]{16}$/);
@@ -109,7 +112,7 @@ const emailSchema = z.email('Enter an email address, or leave it blank.').max(32
 
 /**
  * Pay. Returns where to send the buyer (the order page). Pass `viewer` from a public request:
- * in a real workspace only its own signed-in members may complete a simulated payment.
+ * in a real workspace only its own signed-in owners and editors may complete a simulated payment.
  * Trusted callers (the demo seed, tests) omit it.
  */
 export async function payMockCheckout(
@@ -120,7 +123,7 @@ export async function payMockCheckout(
   const { ctx, order, isDemo } = await load(orderId, opts.now);
   if (!mayPay(order, isDemo, opts.viewer)) {
     throw new ForbiddenError(
-      'This shop is not taking payments yet. A simulated payment can only be completed by a signed-in member of the shop.',
+      'This shop is not taking payments yet. A simulated payment can only be completed by a signed-in owner or editor of the shop.',
     );
   }
   const email = input.email?.trim() ? emailSchema.parse(input.email.trim()) : undefined;

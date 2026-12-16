@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { activeHolds, getAsset } from '@/server/core';
+import { activeHolds, getAsset, listActivity, readPublicAsset } from '@/server/core';
 import {
   approveRender,
   approveScript,
@@ -44,6 +44,13 @@ describe('review: latestApprovedRender after the script it was made from is held
     // The checkout says $15; the video says "$12". The script is held for the price mismatch.
     await setCheckoutPrice(m.ctx, m.product.id, { priceMinor: 1500, currency: 'USD', sourceNote: 'Seen on the checkout preview.' });
     expect((await activeHolds(m.ctx, 'script_revision', rev.id)).map((h) => h.reasonCode)).toContain('price_mismatch');
+
+    // Withdrawn by the same call that placed the hold: nothing has asked for the latest render yet.
+    const withdrawn = (await getRender(m.ctx, render.id))!;
+    expect((await getAsset(m.ctx, withdrawn.videoAssetId!))!.publicOk).toBe(false);
+    if (withdrawn.thumbnailAssetId) expect((await getAsset(m.ctx, withdrawn.thumbnailAssetId))!.publicOk).toBe(false);
+    expect(await readPublicAsset(withdrawn.videoAssetId!)).toBeNull();
+    expect((await listActivity(m.ctx, { subject: { type: 'render', id: render.id } })).map((a) => a.action)).toContain('render.withdrawn');
 
     // Distribution publishes whatever latestApprovedRender returns: it must not return the $12 video now.
     expect(await latestApprovedRender(m.ctx, m.worked.id)).toBeNull();

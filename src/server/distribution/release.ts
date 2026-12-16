@@ -77,7 +77,8 @@ export const RECONCILE_POLICY = {
  * It is an essential job, so a pause does not stop it.
  */
 export const GUARD_POLICY = { leadMs: 10 * MINUTE, retryMs: MINUTE };
-export const GUARD_JOB = { type: 'publication.guard', category: 'essential', workflow: 'distribution' } as const;
+/** Category (essential) and workflow come from core JOB_TYPES. */
+export const GUARD_JOB = { type: 'publication.guard' } as const;
 /** Status polling: first look shortly after the provider accepted, then every interval. */
 export const POLL_POLICY = { firstMs: 10_000, intervalMs: 15_000, maxPolls: 60, latePostIdMs: 30 * MINUTE, maxLatePolls: 6 };
 /** Metrics checkpoints after a post goes live (research §6). */
@@ -440,6 +441,15 @@ export async function applyStatus(ctx: Ctx, pubIn: Publication, status: UploadSt
     return updated;
   }
 
+  // Outcome unknown (e.g. `upload_interrupted`): the post may exist. Never treat it as a refusal
+  // and never re-send; hold it for a person like any unclear outcome (F5, research §4.3).
+  if (row.state === 'failed' && row.retry === 'after_reconcile' && !pub.isAccessTest) {
+    if (pub.providerResult.unclear && !pub.providerResult.unclearResolved) return (await mergeProviderResult(ctx, pub.id, base, ids)) ?? pub;
+    const message = sanitizeMessage(row.errorMessage) ?? row.errorCode ?? 'The upload was interrupted.';
+    await markUnclear(ctx, pub, 0, { base, ids, providerMessage: message });
+    return (await loadPublication(ctx, pub.id)) ?? pub;
+  }
+
   // A final answer settles an unclear outcome: the provider found the post after all (F5).
   if (pub.providerResult.unclear && !pub.providerResult.unclearResolved) {
     await settleUnclear(ctx, pub, row.state);
@@ -530,7 +540,7 @@ export async function applyStatus(ctx: Ctx, pubIn: Publication, status: UploadSt
     const updated = await mergeProviderResult(ctx, pub.id, base, { ...ids, status: 'failed', lastError: message }, { status: ['publishing', 'scheduled', 'unclear', 'on_hold'] });
     if (updated) {
       await setDependencies(ctx, { dependentType: PUBLICATION_SUBJECT, dependentId: pub.id }, []);
-      const advice = row.retry === 'after_reconcile' ? ' The post may exist: check the account before anything else.' : row.retry === 'safe' ? ' The platform may accept it later.' : '';
+      const advice = row.retry === 'safe' ? ' The platform may accept it later.' : '';
       await raiseFailure(ctx, updated, `${message}${advice}`);
     }
     return updated ?? pub;
@@ -814,15 +824,28 @@ export async function handleReconcile(job: Job, ctx: Ctx): Promise<JobOutcome> {
   return { status: 'succeeded', result: { unclear: true } };
 }
 
-async function markUnclear(ctx: Ctx, pub: Publication, attempts: number): Promise<void> {
+/**
+ * Mark the outcome unclear and hold it for a person (F5). Either the lookups found nothing
+ * (`attempts` > 0), or Upload-Post itself reported an unknown outcome such as an interrupted
+ * upload (`reported`: its message, the provider result to record and the request ids).
+ */
+async function markUnclear(
+  ctx: Ctx,
+  pub: Publication,
+  attempts: number,
+  reported?: { providerMessage: string; base: Record<string, unknown>; ids: { providerRequestId: string | null; providerJobId: string | null } },
+): Promise<void> {
   const productId = await productIdOf(ctx, pub);
   const account = pub.connectedAccountId ? await getAccountRow(ctx, pub.connectedAccountId) : null;
+  const accountName = account ? account.label : 'the account';
   await ctx.db(async () => {
     const updated = await mergeProviderResult(
       ctx,
       pub.id,
-      { unclear: { at: ctx.now().toISOString(), lookups: attempts } },
-      { status: 'unclear', lastError: 'Outcome unclear: the provider did not answer and the post was not found.' },
+      { ...reported?.base, unclear: { at: ctx.now().toISOString(), lookups: attempts, ...(reported ? { reported: reported.providerMessage } : {}) } },
+      reported
+        ? { ...reported.ids, status: 'unclear', lastError: `Outcome unclear: ${reported.providerMessage}` }
+        : { status: 'unclear', lastError: 'Outcome unclear: the provider did not answer and the post was not found.' },
       { status: ['publishing', 'scheduled'] },
     );
     if (!updated) return;
@@ -838,7 +861,9 @@ async function markUnclear(ctx: Ctx, pub: Publication, attempts: number): Promis
       kind: 'review',
       code: 'publication_unclear',
       title: 'Publication outcome unclear',
-      body: `Upload-Post did not answer when the ${CHANNEL_LABEL[pub.channel]} video was sent, and neither the request id nor the publication id finds it. Check ${account ? account.label : 'the account'} before doing anything. The studio will not send it again.`,
+      body: reported
+        ? `Upload-Post reports that the ${CHANNEL_LABEL[pub.channel]} upload ended without a known result (${reported.providerMessage}). The post may exist. Check ${accountName} before doing anything. The studio will not send it again.`
+        : `Upload-Post did not answer when the ${CHANNEL_LABEL[pub.channel]} video was sent, and neither the request id nor the publication id finds it. Check ${accountName} before doing anything. The studio will not send it again.`,
       actionLabel: 'Review publication',
       actionHref: `/app/publish/${pub.id}`,
       dedupeKey: `publication_unclear:${pub.id}`,
@@ -850,7 +875,9 @@ async function markUnclear(ctx: Ctx, pub: Publication, attempts: number): Promis
     await logActivity(ctx, {
       workflow: 'distribution',
       action: 'publication.unclear',
-      summary: `Outcome unclear after ${attempts} lookups by request id and publication id. Held for a person; nothing will be re-sent.`,
+      summary: reported
+        ? `Upload-Post reported an unknown outcome (${reported.providerMessage}). Held for a person; nothing will be re-sent.`
+        : `Outcome unclear after ${attempts} lookups by request id and publication id. Held for a person; nothing will be re-sent.`,
       subjectType: PUBLICATION_SUBJECT,
       subjectId: pub.id,
       campaignId: pub.campaignId,

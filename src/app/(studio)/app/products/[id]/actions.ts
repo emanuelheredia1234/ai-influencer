@@ -15,6 +15,7 @@ import {
   resolveConflict,
   revokeRights,
   setCheckoutPrice,
+  setProductDeliverable,
 } from '@/server/evidence';
 
 const id = z.string().min(1).max(64);
@@ -161,6 +162,24 @@ export async function setCheckoutPriceAction(_p: ActionResult<{ mismatch: boolea
     const result = await setCheckoutPrice(ctx, input.productId, { priceMinor: input.priceMinor, currency: input.currency, sourceNote: input.sourceNote });
     refresh(input.productId);
     return { mismatch: result.comparison.status === 'mismatch' };
+  });
+}
+
+/* ───────────── the file buyers receive ───────────── */
+
+const deliverableSchema = z.object({
+  productId: id,
+  assetId: z.string({ error: 'Choose the file buyers receive.' }).min(1, 'Choose the file buyers receive.').max(64),
+});
+
+export async function setDeliverableAction(_p: ActionResult<{ assetId: string }> | null, formData: FormData): Promise<ActionResult<{ assetId: string }>> {
+  return runAction(async () => {
+    const input = parseForm(deliverableSchema, formData);
+    const ctx = await getCtx();
+    requireRole(ctx, 'owner');
+    const product = await setProductDeliverable(ctx, input.productId, input.assetId);
+    refresh(input.productId);
+    return { assetId: product.deliverableAssetId ?? input.assetId };
   });
 }
 

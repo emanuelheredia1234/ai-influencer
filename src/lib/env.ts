@@ -85,7 +85,7 @@ export const env = {
   },
   get port(): number {
     const port = Number(read('PORT'));
-    return Number.isInteger(port) && port > 0 && port < 65536 ? port : 5000;
+    return Number.isInteger(port) && port > 0 && port < 65536 ? port : 3000;
   },
 };
 

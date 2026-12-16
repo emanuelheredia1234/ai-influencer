@@ -23,7 +23,7 @@ import {
   upsertAttention,
   type Ctx,
 } from '@/server/core';
-import type { OfferChange } from './changes';
+import { notifyPriceConflict, type OfferChange } from './changes';
 import { settlePriceClaims, suspendPriceClaims } from './claims';
 import { reviseOffer } from './offers';
 import { importTextSource, lockProduct, type ImportResult } from './sources';
@@ -195,6 +195,9 @@ export async function comparePrices(ctx: Ctx, productId: string): Promise<PriceC
     })) {
       heldKeys.add(key);
     }
+    // Other domains act on the holds at once, in this transaction (creative withdraws the
+    // public video of every render whose script is now held).
+    await notifyPriceConflict(ctx, { productId, conflictId: conflict.id, reason, held: [...heldKeys] });
 
     const [product] = await tx.select({ name: products.name }).from(products).where(eq(products.id, productId)).limit(1);
     const drafts = countWords(heldKeys.size, 'draft', 'drafts');

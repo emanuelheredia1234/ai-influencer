@@ -140,7 +140,12 @@ export default async function LandingPageDetail({ params, searchParams }: Props)
         }
       />
       <div className="space-y-4">
-        {suppressed ? (
+        {offer?.status === 'superseded' ? (
+          <Callout tone="held" title="This page sells a replaced offer">
+            Version {offer.versionNo} of the offer was replaced, so the page takes no orders. Save a new version below: it uses the current
+            offer. Publish it once that offer is approved; the address and its links stay the same.
+          </Callout>
+        ) : suppressed ? (
           <Callout tone="held" title="Price being confirmed">
             The offer’s price is not confirmed, so the page shows “Price being confirmed” and no checkout button until the seller resolves it.
           </Callout>

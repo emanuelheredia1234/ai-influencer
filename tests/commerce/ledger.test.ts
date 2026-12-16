@@ -6,7 +6,9 @@ import { describe, expect, it } from 'vitest';
 import { attentionItems } from '@/db/schema';
 import { DAY, HOUR } from '@/lib/time';
 import {
+  creativeOrderCounts,
   importSellerFeed,
+  monthPostings,
   monthlyLedger,
   orderFeedHealth,
   parseSellerFeedCsv,
@@ -19,7 +21,7 @@ import {
 import { approveBudget, reserveCost, settleCost } from '@/server/core';
 import { useTestDb as attachTestDb } from '../helpers/db';
 import { asRole, asSystem, fixedClock } from '../helpers/factories';
-import { checkout, drain, setupShop } from './helpers';
+import { checkout, clickAndVisit, drain, setupShop } from './helpers';
 
 attachTestDb();
 
@@ -67,6 +69,52 @@ describe('monthly ledger (B4)', () => {
     });
     expect((await salesSummary(ctx, { period: '2026-12', campaignId: shop.campaignId })).paidOrders).toBe(0);
     expect((await monthlyLedger(ctx, '2026-11')).currencies).toEqual([]);
+  });
+});
+
+describe('month postings and per-creative order counts (exports for measurement)', () => {
+  it('give the money postings monthlyLedger adds up and the counts salesSummary gives per creative', async () => {
+    const clock = fixedClock('2026-12-03T16:00:00.000Z');
+    const shop = await setupShop(clock, { isDemo: true });
+    const { ctx } = shop;
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      clock.advance(HOUR);
+      const { sessionRef } = await clickAndVisit(shop, 'granted');
+      const { orderId } = await checkout(shop, sessionRef);
+      await payMockCheckout(orderId, {}, { now: clock.now });
+      ids.push(orderId);
+    }
+    clock.advance(HOUR);
+    const { orderId: unlinked } = await checkout(shop, null);
+    await payMockCheckout(unlinked, {}, { now: clock.now });
+    await drain(shop);
+    await refundOrder(ctx, ids[0]!, { amountMinor: 1200, requestKey: 'full-refund-c1' });
+    await refundOrder(ctx, ids[1]!, { amountMinor: 300, requestKey: 'part-refund-c1' });
+
+    const postings = await monthPostings(ctx, '2026-12');
+    const ledger = await monthlyLedger(ctx, '2026-12');
+    expect(postings.reduce((t, p) => t + p.amountMinor, 0)).toBe(ledger.currencies[0]!.afterListedCostsMinor);
+    expect(postings.filter((p) => p.kind === 'sale').map((p) => p.orderId).sort()).toEqual([...ids, unlinked].sort());
+    expect(postings.filter((p) => p.kind === 'sale' && p.creativeId === shop.creativeId)).toHaveLength(3);
+
+    const counts = await creativeOrderCounts(ctx, '2026-12');
+    const viaSummary = await salesSummary(ctx, { period: '2026-12', creativeId: shop.creativeId });
+    expect(counts).toEqual([{ creativeId: shop.creativeId, paidOrders: viaSummary.paidOrders, fullRefunds: viaSummary.fullRefunds }]);
+    expect(counts[0]).toMatchObject({ paidOrders: 3, fullRefunds: 1 });
+    expect(await creativeOrderCounts(ctx, '2026-11')).toEqual([]);
+  });
+
+  it('leave test-mode payments of a real workspace out', async () => {
+    const clock = fixedClock('2026-12-03T16:00:00.000Z');
+    const shop = await setupShop(clock);
+    const { sessionRef } = await clickAndVisit(shop, 'granted');
+    const { orderId } = await checkout(shop, sessionRef);
+    await payMockCheckout(orderId, {}, { now: clock.now });
+    await drain(shop);
+    expect((await monthlyLedger(shop.ctx, '2026-12')).testEntries).toBeGreaterThan(0);
+    expect((await monthPostings(shop.ctx, '2026-12')).filter((p) => p.orderId === orderId)).toEqual([]);
+    expect(await creativeOrderCounts(shop.ctx, '2026-12')).toEqual([]);
   });
 });
 

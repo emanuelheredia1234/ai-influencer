@@ -368,7 +368,7 @@ export const dependencies = pgTable(
     dependentType: text('dependent_type').notNull(),
     dependentId: text('dependent_id').notNull(),
     dependsOnType: text('depends_on_type')
-      .$type<'claim' | 'offer_field' | 'offer_version' | 'source_version' | 'rights_grant' | 'presenter_version' | 'asset'>()
+      .$type<'claim' | 'offer_field' | 'offer_version' | 'source_version' | 'rights_grant' | 'presenter_version' | 'asset' | 'script_revision'>()
       .notNull(),
     /** For offer_field: the offer version id. */
     dependsOnId: text('depends_on_id').notNull(),

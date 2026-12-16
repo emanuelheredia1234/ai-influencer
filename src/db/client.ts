@@ -135,8 +135,9 @@ export async function createEngine(opts: EngineOptions = {}): Promise<Engine> {
   const url = opts.url ?? (opts.dataDir ? undefined : process.env.DATABASE_URL);
   const engine = url
     ? await createPostgresEngine(url, migrate)
-    : await createPgliteEngine(opts.dataDir ?? process.env.PGLITE_DIR ?? path.join(process.cwd(), '.data', 'pglite'), migrate);
-  if (process.env.RLS_MODE === 'off') engine.rlsMode = 'off';
+    : await createPgliteEngine(opts.dataDir ?? (process.env.PGLITE_DIR || undefined) ?? path.join(process.cwd(), '.data', 'pglite'), migrate);
+  // Diagnostic switch for local debugging only; a production process always keeps RLS on.
+  if (process.env.RLS_MODE === 'off' && process.env.NODE_ENV !== 'production') engine.rlsMode = 'off';
   await ensureAppSecret(engine);
   return engine;
 }

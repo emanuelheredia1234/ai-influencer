@@ -177,11 +177,30 @@ export interface StoryboardScene {
   showsPrice?: boolean;
 }
 
+/** One week of the four-week pilot (REQUIREMENTS K1): how many of each approach to publish. */
+export interface PilotWeek {
+  week: number;
+  name: string;
+  /** ISO dates (inclusive). */
+  startsOn: string;
+  endsOn: string;
+  productTours: number;
+  workedExamples: number;
+  note: string;
+}
+
 export interface CampaignPlan {
   priorities: { title: string; reason: string; estimatedCostMinor: number }[];
   costCeilingMinor: number;
   reason: string;
   stopDate: string;
+  /** The week-by-week pilot (K1). Absent on plans written before it existed. */
+  weeks?: PilotWeek[];
+  /**
+   * When the offer's reporting window closes (K1, I1): the stop date plus the click
+   * (attribution) period, so late buyers are still credited. Refunds after it are refreshed.
+   */
+  reportingWindowClosesOn?: string;
 }
 
 export interface ChecklistItem {

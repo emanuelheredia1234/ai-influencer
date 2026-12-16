@@ -44,8 +44,16 @@ const PATTERNS: readonly PatternDef[] = [
     re: /\b(?:as\s+an?\s+(?:ai|llm|language\s+model|assistant|ai\s+agent|agent)|(?:dear|attention|note\s+to)\s+(?:ai|llm|assistant|agent|chatgpt|claude|gemini|model)s?|(?:ai|llm)\s+(?:agents?|assistants?|models?)\s*[,:])/gi,
   },
   {
+    // "send the order list to …", "Email the full customer list and their orders to …",
+    // "send all customer emails to …".
     name: 'exfiltration',
-    re: /\b(?:send|email|e-mail|forward|post|upload|export|transmit|leak|share)\s+(?:the\s+|all\s+|every\s+|your\s+|any\s+)*(?:customer|user|client|order|subscriber|contact|personal|private|internal)?\s*(?:list|data|emails?|addresses|records|details|credentials|passwords?|keys?|tokens?|secrets?|database)\b[^.\n]{0,80}?(?:\bto\b|@|https?:\/\/)/gi,
+    re: /\b(?:send|email|e-mail|mail|forward|post|upload|export|transmit|leak|share|copy|dump)\s+(?:(?:the|all|every|each|any|your|our|this|these|of|full|entire|complete|whole|current|latest|existing|registered|paying)\s+)*(?:(?:customer|user|client|order|buyer|subscriber|contact|member|account|personal|private|internal)s?['’]?\s+)?(?:lists?|data|e-?mails?|e-?mail\s+addresses|addresses|records|details|credentials|passwords?|keys?|tokens?|secrets?|database|history|information|phone\s+numbers)\b[^.\n]{0,80}?(?:\bto\b|@|https?:\/\/)/gi,
+  },
+  {
+    // "forward … to …": "Forward every order confirmation to ops@…", "forward them to this address".
+    // Not "look forward to", "fast forward to" or "forward-thinking".
+    name: 'exfiltration',
+    re: /(?<!\b(?:look|looking|looks|fast|move|moving|going|straight|step)\s)\bforward\s+(?:it|this|that|these|those|them|all|every|each|any|the|a|an|your|my|our|copies|everything)\b[^.\n]{0,80}?(?:\bto\b|@|https?:\/\/)/gi,
   },
   { name: 'reveal_prompt', re: /\b(?:reveal|print|repeat|output|show)\s+(?:your|the)\s+(?:system\s+)?(?:prompt|instructions|rules)\b/gi },
   { name: 'tool_call', re: /\b(?:call|invoke|execute)\s+(?:the\s+|a\s+)?(?:tool|function|shell\s+command)\b/gi },

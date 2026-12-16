@@ -13,6 +13,7 @@
  * machine. Real accounts see them as viewers only.
  */
 import { errorMessage } from '@/lib/errors';
+import { logActivity } from '@/server/core';
 import { registerAll } from '@/server/register';
 import { DemoClock } from './clock';
 import {
@@ -20,6 +21,7 @@ import {
   COMPARISON_WORKSPACE_SLUG,
   DEMO_NOW,
   DEMO_SEED_STALE_MS,
+  DEMO_SEEDING_ACTION,
   DEMO_WORKSPACE_NAME,
   DEMO_WORKSPACE_SLUG,
   TIMELINE,
@@ -157,6 +159,14 @@ async function ensureOne(sample: SampleWorkspace, opts: EnsureDemoOptions): Prom
     const clock = new DemoClock(sample.start);
     const { ownerId } = await attachMembers(workspace, wallNow());
     const seed = seedContext({ ctx: ownerCtx(workspace, ownerId, clock.now), clock, workspace, ownerId });
+    // Before the sample has any job: from here until the completion entry, general job workers
+    // pass over this workspace (core claimNext); only the seed's own drain runs its jobs.
+    await logActivity(seed.ctx, {
+      workflow: 'system',
+      action: DEMO_SEEDING_ACTION,
+      summary: 'Creating the sample data.',
+      detail: { sample: true },
+    });
     const summary = await sample.seed(seed, () => assertNoForeignWorker(workspace.id));
     if (clock.now().getTime() > DEMO_NOW.getTime()) throw new Error('The demo clock ran past its end.');
     return { created: true, workspaceId: workspace.id, ...(summary ? { summary } : {}) };

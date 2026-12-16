@@ -273,7 +273,7 @@ export function ConceptCard({ card, ctx, baseUrl }: { card: CardData; ctx: Ctx; 
                 <LinkButton href={`/app/products/${product.id}`} variant="secondary" size="sm">
                   Product record
                 </LinkButton>
-                <LinkButton href="/app/campaigns/new" variant="secondary" size="sm">
+                <LinkButton href={`/app/campaigns/new?productId=${encodeURIComponent(product.id)}`} variant="secondary" size="sm">
                   Start a campaign
                 </LinkButton>
               </div>

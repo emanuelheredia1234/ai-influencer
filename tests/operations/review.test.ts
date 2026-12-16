@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { withSystem } from '@/db/client';
-import { decisions, jobs, workspaces } from '@/db/schema';
+import { assets, decisions, jobs, workspaces } from '@/db/schema';
 import { eq } from 'drizzle-orm';
 import { ForbiddenError } from '@/lib/errors';
 import { getJobByTaskKey, listActivity, registerJobHandler, runPendingJobs, upsertAttention } from '@/server/core';
@@ -79,8 +79,9 @@ describe('operations: owner queue, weekly review and retention (Q1–Q4, K2, O8)
   it('the retention sweep expires grants in every workspace, runs registered purges and queues the next sweep', async () => {
     registerOperationsJobs();
     const m = await setupPlanner({ rights: false });
-    const { grant } = await grantRights(m.ctx, { kind: 'sample_pages', productId: m.product.id, pages: [4], ...OWNER_GRANT, expiresAt: new Date('2026-12-11T00:00:00Z') });
+    const { grant, samples } = await grantRights(m.ctx, { kind: 'sample_pages', productId: m.product.id, pages: [4], ...OWNER_GRANT, expiresAt: new Date('2026-12-11T00:00:00Z') });
     expect(grant.status).toBe('active');
+    expect(samples[0]!.publicOk).toBe(true);
     const seen: { workspaceId: string; events: string }[] = [];
     const unregister = registerRetentionTask('test.events', async (ctx, cutoffs) => {
       seen.push({ workspaceId: ctx.workspaceId, events: cutoffs.eventsDays.toISOString().slice(0, 10) });
@@ -96,6 +97,9 @@ describe('operations: owner queue, weekly review and retention (Q1–Q4, K2, O8)
       expect(nextSweepAt(new Date('2026-12-12T03:30:00Z')).toISOString()).toBe('2026-12-13T03:00:00.000Z');
       const rights = await listRights(m.ctx, { productId: m.product.id });
       expect(rights.find((r) => r.id === grant.id)!.status).toBe('expired');
+      // The sweep withdrew the sample page itself, not only the grant.
+      const [sample] = await withSystem((tx) => tx.select().from(assets).where(eq(assets.id, samples[0]!.id)));
+      expect(sample!.publicOk).toBe(false);
       expect((await listActivity(m.ctx, { workflow: 'system' })).some((a) => a.action === 'retention.swept')).toBe(true);
       const next = await withSystem((tx) => tx.select().from(jobs).where(eq(jobs.taskKey, 'system:retention.sweep:2026-12-13')));
       expect(next).toHaveLength(1);

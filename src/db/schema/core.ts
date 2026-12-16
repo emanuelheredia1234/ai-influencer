@@ -42,6 +42,11 @@ export const workspaces = pgTable(
     slug: text('slug').notNull(),
     /** Demo workspaces hold simulated data, are labeled everywhere and can only use simulators. */
     isDemo: boolean('is_demo').notNull().default(false),
+    /**
+     * May fall back to the deployment's environment keys (providers/credentials.ts). Set only by
+     * the system for the first account's workspace; workspaces from open sign-up stay false.
+     */
+    usesDeploymentKeys: boolean('uses_deployment_keys').notNull().default(false),
     settings: jsonb('settings').$type<WorkspaceSettings>().notNull(),
     /** Pause control (REQUIREMENTS W3): marketing work stops, essential work continues. */
     pausedAt: ts('paused_at'),

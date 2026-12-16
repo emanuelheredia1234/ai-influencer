@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { and, eq } from 'drizzle-orm';
 import { afterCommit, currentScope, getEngine, withSystem, withWorkspace } from '@/db/client';
-import { assets, blobs } from '@/db/schema';
+import { assets, blobs, rightsGrants } from '@/db/schema';
 import { sha256Hex } from '@/lib/crypto';
 import { env, type StorageDriverName } from '@/lib/env';
 import { ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
@@ -345,14 +345,29 @@ export async function readAsset(ctx: Ctx, assetId: string, opts: { purpose: stri
 /**
  * Bytes of an asset approved for the public (`publicOk`), for anonymous routes. Anything else,
  * including an unknown id, is null. A request for a private asset is logged as denied.
- * Must be called outside any database scope.
+ * A sample page whose rights grant is no longer active, or has passed its expiry date, is
+ * refused too, even before the retention sweep has withdrawn it. `now` defaults to the wall
+ * clock (public routes have no workspace clock). Must be called outside any database scope.
  */
-export async function readPublicAsset(assetId: string): Promise<{ asset: Asset; bytes: Buffer } | null> {
+export async function readPublicAsset(assetId: string, opts: { now?: Date } = {}): Promise<{ asset: Asset; bytes: Buffer } | null> {
   assertOutsideScope('readPublicAsset');
-  const found = await withSystem((tx) => tx.select().from(assets).where(eq(assets.id, assetId)).limit(1));
-  const asset = found[0];
+  const found = await withSystem(async (tx) => {
+    const [asset] = await tx.select().from(assets).where(eq(assets.id, assetId)).limit(1);
+    if (!asset || asset.kind !== 'sample_page' || !asset.rightsGrantId) return { asset, grant: undefined };
+    const [grant] = await tx
+      .select({ status: rightsGrants.status, expiresAt: rightsGrants.expiresAt })
+      .from(rightsGrants)
+      .where(and(eq(rightsGrants.id, asset.rightsGrantId), eq(rightsGrants.workspaceId, asset.workspaceId)))
+      .limit(1);
+    return { asset, grant: grant ?? null };
+  });
+  const asset = found.asset;
   if (!asset) return null;
-  if (!asset.publicOk) {
+  const now = opts.now ?? new Date();
+  const lapsed =
+    found.grant !== undefined &&
+    (found.grant === null || found.grant.status !== 'active' || (found.grant.expiresAt !== null && found.grant.expiresAt.getTime() <= now.getTime()));
+  if (!asset.publicOk || lapsed) {
     await logAccess({
       workspaceId: null,
       actorType: 'public',
@@ -361,8 +376,8 @@ export async function readPublicAsset(assetId: string): Promise<{ asset: Asset; 
       resourceId: asset.id,
       action: 'public_read',
       decision: 'deny',
-      reason: 'not_public',
-    });
+      reason: asset.publicOk ? 'rights_lapsed' : 'not_public',
+    }, { now });
     return null;
   }
   const bytes = await getObject(asset.workspaceId, asset.storageKey);

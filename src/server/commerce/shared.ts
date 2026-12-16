@@ -15,11 +15,28 @@ export const ORDER_STATUSES: readonly OrderStatus[] = ['pending', 'awaiting_paym
  * Whether a paid order is revenue. A test-mode payment (the mock provider, or a Stripe test
  * key) moves no money, so outside the sample workspace it is never posted to the ledger or
  * counted as an observed sale (REQUIREMENTS A6). In the sample workspace every figure is
- * simulated and labelled as sample data, so its test payments are its sales.
+ * simulated and labelled as sample data, so the test payments of its seeded orders
+ * (`isDemo`) are its sales. A visitor's mock purchase on a finished sample is only a test: it
+ * is delivered, but never changes the sample's figures.
  */
 export function countsAsRevenue(order: Pick<Order, 'isTest' | 'isDemo'>): boolean {
   return !order.isTest || order.isDemo;
 }
+
+/**
+ * Whether the paid file is withheld: a Stripe test-mode payment (a test card, no money moved)
+ * in a real workspace, by anyone but a signed-in member of the workspace testing their own
+ * checkout. A visitor must not get the product through a test card. The sample workspace keeps
+ * delivering (everything there is simulated), and the mock provider is already limited to
+ * members at its payment step.
+ */
+export function withholdsTestDelivery(order: Pick<Order, 'provider' | 'isTest' | 'placedByMember'>, workspace: { isDemo: boolean }): boolean {
+  return order.provider === 'stripe' && order.isTest && !workspace.isDemo && !order.placedByMember;
+}
+
+/** What the buyer is told when `withholdsTestDelivery` applies. */
+export const TEST_PAYMENT_WITHHELD_MESSAGE =
+  'This order was paid in Stripe test mode, so no money was taken and the file is not delivered. If you are the seller testing your checkout, sign in to your studio first and check out again.';
 
 /** Public base URL without a trailing slash. */
 export function baseUrlOf(explicit?: string | null): string {

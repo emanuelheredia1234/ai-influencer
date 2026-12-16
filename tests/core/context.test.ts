@@ -60,6 +60,7 @@ describe('context', () => {
       name: 'Monday Map Studio',
       slug: workspace.slug,
       isDemo: false,
+      usesDeploymentKeys: true,
       settings: DEFAULT_WORKSPACE_SETTINGS,
       pausedAt: null,
     });

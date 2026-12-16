@@ -4,7 +4,7 @@
  * Run alone: `npm run test:e2e -- review-measurement`.
  */
 import type { E2ESpec } from './types';
-import { PHONE, check, expectNoSidewaysScroll, heading, openSession } from './helpers';
+import { PHONE, check, expectNoSidewaysScroll, heading, openSession, pageLoaded } from './helpers';
 
 const account = { name: 'Mara Review', email: 'mara.review@example.test', password: 'review passphrase long', workspace: 'Measurement Review Co' };
 
@@ -24,6 +24,7 @@ const spec: E2ESpec = async ({ baseUrl, browser }) => {
     for (const address of ['/app/revenue', '/app/budget', '/app/portfolio', '/app/revenue?period=2025-01', '/app/budget?period=bogus']) {
       const response = await page.goto(`${baseUrl}${address}`);
       check(response?.status() === 200, `${address}: HTTP ${response?.status()}`);
+      await pageLoaded(page);
       const h = await heading(page);
       check(h.length > 0, `${address}: no heading`);
       await expectNoSidewaysScroll(page, `phone ${address}`);
@@ -32,11 +33,13 @@ const spec: E2ESpec = async ({ baseUrl, browser }) => {
     }
 
     await page.goto(`${baseUrl}/app/revenue`);
+    await pageLoaded(page);
     const revenueText = await page.locator('main').innerText();
     check(!/Paid orders\s*\n\s*0\b/.test(revenueText), 'revenue: an unknown paid-orders tile shows 0');
 
     // Approve this month, then next month.
     await page.goto(`${baseUrl}/app/budget`);
+    await pageLoaded(page);
     const approveButtons = page.getByRole('button', { name: /^Approve / });
     const before = await approveButtons.count();
     console.log(`  approve buttons before: ${before}`);
@@ -44,6 +47,7 @@ const spec: E2ESpec = async ({ baseUrl, browser }) => {
     await approveButtons.first().click();
     await page.waitForTimeout(2500);
     await page.reload();
+    await pageLoaded(page);
     const after = await page.locator('main').innerText();
     check(/Operating limit/.test(after), 'budget: tiles did not appear after approving this month');
     await expectNoSidewaysScroll(page, 'phone /app/budget after approval');

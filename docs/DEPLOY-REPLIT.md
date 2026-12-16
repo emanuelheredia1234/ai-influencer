@@ -1,6 +1,6 @@
 # Deploying on Replit
 
-The code lives on GitHub (branch `main` is the source of truth). Replit imports it, runs it in a
+The code lives on GitHub (branch `claude/nice-pasteur-29obpy`, the repository's default branch, is the source of truth). Replit imports it, runs it in a
 workspace for checks and publishes it as a **Reserved VM**. The repository already contains the
 Replit files: `.replit` (Node 22, FFmpeg, port 3000 → 80, Reserved VM build and run commands,
 Replit-managed migrations off), `.replitignore` and `replit.md` (instructions for Replit Agent).
@@ -16,7 +16,7 @@ Requirements: a Replit plan that can publish (Core is enough) and the repository
 
 1. Signed in to Replit, open `https://replit.com/github.com/<owner>/<repo>` (public repository)
    and confirm, or use `https://replit.com/import` → GitHub → choose the repository (public or
-   private). If Replit cannot see the repository: Account settings → **Git Providers** →
+   private). Import the branch `claude/nice-pasteur-29obpy` (the default branch). If Replit cannot see the repository: Account settings → **Git Providers** →
    disconnect and reconnect GitHub; for an organization repository approve the Replit OAuth app.
 2. Do not create the project from a prompt: Replit's prompt template builds a different stack.
    The committed `.replit` is used as-is by an import.
@@ -26,7 +26,7 @@ Requirements: a Replit plan that can publish (Core is enough) and the repository
    replaces the managed connection.
 
 Keeping Replit in sync: publishing deploys the **workspace files**, not GitHub. For every
-release: Git pane → Pull (or `git pull --ff-only origin main`) → check `git status` is clean →
+release: Git pane → Pull (or `git pull --ff-only origin claude/nice-pasteur-29obpy`) → check `git status` is clean →
 Publish. There is no automatic deploy on push.
 
 ## 2. Secrets

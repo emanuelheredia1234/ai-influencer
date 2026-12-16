@@ -3,12 +3,12 @@
  */
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { claims, conflicts, offerVersions, products, rightsGrants, sources, sourceVersions } from '@/db/schema';
+import { assets, claims, conflicts, offerVersions, products, rightsGrants, sources, sourceVersions } from '@/db/schema';
 import type { ProductHealth } from '@/db/types';
 import { NotFoundError, ValidationError } from '@/lib/errors';
 import { newId, slugify } from '@/lib/ids';
 import { DAY } from '@/lib/time';
-import { actorLabel, logActivity, requireRole, type Ctx } from '@/server/core';
+import { actorLabel, getAsset, logActivity, requireRole, type Ctx } from '@/server/core';
 import { expireRightsGrants } from './rights';
 import { REFRESH_INTERVAL_DAYS, scannedPagesOf, type Claim, type Conflict, type OfferVersion, type Product, type RightsGrant, type Source, type SourceVersion } from './types';
 
@@ -322,6 +322,62 @@ export async function getProductRecord(ctx: Ctx, productId: string): Promise<Pro
       destination,
       checkout,
     };
+  });
+}
+
+export interface DeliverableFile {
+  assetId: string;
+  label: string;
+  mime: string;
+  byteSize: number;
+  /** The source version the file was uploaded as, when it was uploaded as a source. */
+  sourceVersionId: string | null;
+  createdAt: Date;
+}
+
+/** Files of this product that can be the file buyers receive, newest first. */
+export async function listDeliverableFiles(ctx: Ctx, productId: string): Promise<DeliverableFile[]> {
+  requireRole(ctx, 'viewer');
+  return ctx.db((tx) =>
+    tx
+      .select({ assetId: assets.id, label: assets.label, mime: assets.mime, byteSize: assets.byteSize, sourceVersionId: assets.sourceVersionId, createdAt: assets.createdAt })
+      .from(assets)
+      .where(and(eq(assets.workspaceId, ctx.workspaceId), eq(assets.productId, productId), eq(assets.kind, 'source_file')))
+      .orderBy(desc(assets.createdAt), asc(assets.id)),
+  );
+}
+
+/**
+ * Choose the file buyers receive after paying (REQUIREMENTS O4, N5). It must be a file uploaded to
+ * this product as a source (a `source_file` asset of this product in this workspace); it stays
+ * private and is only handed out through a buyer's download link.
+ */
+export async function setProductDeliverable(ctx: Ctx, productId: string, assetId: string): Promise<Product> {
+  requireRole(ctx, 'owner');
+  const id = z.string().trim().min(1, 'Choose the file buyers receive.').max(64).parse(assetId);
+  const product = await requireProduct(ctx, productId);
+  const asset = await getAsset(ctx, id);
+  if (!asset || asset.workspaceId !== ctx.workspaceId) throw new NotFoundError('File');
+  if (asset.kind !== 'source_file' || asset.productId !== product.id) {
+    throw new ValidationError('Choose a file uploaded to this product as a source.', { fieldErrors: { assetId: ['Choose a file of this product.'] } });
+  }
+  if (product.deliverableAssetId === asset.id) return product;
+  return ctx.db(async (tx) => {
+    const [row] = await tx
+      .update(products)
+      .set({ deliverableAssetId: asset.id, updatedAt: ctx.now() })
+      .where(and(eq(products.id, product.id), eq(products.workspaceId, ctx.workspaceId)))
+      .returning();
+    await logActivity(ctx, {
+      workflow: 'product_research',
+      action: 'product.deliverable_set',
+      subjectType: 'product',
+      subjectId: product.id,
+      productId: product.id,
+      summary: `Buyers of "${product.name}" now receive the file "${asset.label || 'untitled'}".`,
+      detail: { assetId: asset.id, previousAssetId: product.deliverableAssetId },
+    });
+    return row!;
   });
 }
 

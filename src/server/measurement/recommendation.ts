@@ -54,7 +54,7 @@ function points(value: number): string {
 
 export async function recommendation(ctx: Ctx, input: { period?: string | null } = {}): Promise<Recommendation> {
   requireRole(ctx, 'viewer');
-  const period = resolvePeriod(ctx, input.period);
+  const period = await resolvePeriod(ctx, input.period);
   const month = await loadMonth(ctx, period);
   const dash = await buildDashboard(ctx, month);
   const funnel = dash.funnel;

@@ -83,14 +83,14 @@ async function recordActivity(
 
 /* ───────────── accounts ───────────── */
 
-async function insertWorkspace(tx: Tx, name: string, now: Date): Promise<WorkspaceRow> {
+async function insertWorkspace(tx: Tx, name: string, now: Date, usesDeploymentKeys: boolean): Promise<WorkspaceRow> {
   const base = slugify(name, 40);
   // The bare slug first, then the slug with a short random tail until one is free.
   for (let attempt = 0; attempt < 6; attempt++) {
     const slug = attempt === 0 ? base : `${base}-${randomToken(4)}`;
     const [row] = await tx
       .insert(workspaces)
-      .values({ id: newId('workspace'), name, slug, isDemo: false, settings: DEFAULT_WORKSPACE_SETTINGS, createdAt: now })
+      .values({ id: newId('workspace'), name, slug, isDemo: false, usesDeploymentKeys, settings: DEFAULT_WORKSPACE_SETTINGS, createdAt: now })
       .onConflictDoNothing({ target: workspaces.slug })
       .returning();
     if (row) return row;
@@ -134,7 +134,9 @@ export async function registerAccount(
       .returning();
     if (!user) throw new ConflictError('An account with that email already exists. Sign in instead.');
 
-    const workspace = await insertWorkspace(tx, data.workspaceName, now);
+    // Only the deployment's first account gets the operator's environment keys; a workspace
+    // created through open sign-up uses only the keys it stores itself.
+    const workspace = await insertWorkspace(tx, data.workspaceName, now, !existing);
     await tx.insert(memberships).values({ workspaceId: workspace.id, userId: user.id, role: 'owner', createdAt: now });
 
     const demos = await tx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.isDemo, true));

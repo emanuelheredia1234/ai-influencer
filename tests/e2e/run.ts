@@ -2,19 +2,26 @@
  * End-to-end harness. Run with `npm run test:e2e` (optionally followed by a word that the
  * spec file names must contain, e.g. `npm run test:e2e -- shell`).
  *
- * It starts the app on a free port with a throwaway embedded database and storage folder
- * under the system temp directory, runs every `tests/e2e/*.e2e.ts` spec in one Chromium,
- * prints a PASS or FAIL line per spec, stops the server and exits non-zero on any failure.
- * Nothing real is contacted: no database server, no provider keys, no demo seed.
+ * Every spec runs in a phase of its own, with its own app on a free port and its own throwaway
+ * embedded database and storage folder under the system temp directory: each spec registers
+ * the first account of a fresh database (only the first account may register). `demo.e2e.ts`
+ * gets a server started with SEED_DEMO=true (it needs the sample workspaces; the harness sets
+ * E2E_SEED_DEMO=1 for it); every other spec a server without the demo seed.
+ *
+ * One Chromium serves every phase. It prints a PASS or FAIL line per spec, stops each server
+ * and exits non-zero on any failure. Nothing real is contacted: no database server, no
+ * provider keys; the demo seed uses simulators only.
  *
  * Environment:
  *   E2E_PORT          use this port instead of a free one
  *   E2E_SERVER=start  run `next start` against an existing build instead of `next dev`
- *   E2E_SPEC_TIMEOUT  seconds one spec may take (default 300)
+ *   E2E_SPEC_TIMEOUT  seconds one spec may take (default 300; a spec may export a larger
+ *                     `timeoutSeconds`)
+ *   E2E_SEED_DEMO=0   skip demo.e2e.ts (default: it runs whenever it is selected)
  *   E2E_KEEP=1        keep the temp folder (database, storage, server log) for inspection
  */
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -29,6 +36,16 @@ const specDir = path.join(root, 'tests', 'e2e');
 const TEST_APP_SECRET = 'e2e-only-app-secret-e2e-only-app-secret-0001';
 
 const READY_TIMEOUT_MS = 240_000;
+
+/** The spec whose server is started with the demo seed. */
+const DEMO_SPEC = 'demo.e2e.ts';
+
+interface Phase {
+  label: string;
+  specs: string[];
+  /** Start this phase's server with SEED_DEMO=true. */
+  seedDemo: boolean;
+}
 const STOP_TIMEOUT_MS = 8_000;
 
 function freePort(): Promise<number> {
@@ -43,7 +60,7 @@ function freePort(): Promise<number> {
 }
 
 /** The environment of the app under test: the caller's, minus anything that could reach a real service. */
-function serverEnv(port: number, baseUrl: string, dataDir: string): NodeJS.ProcessEnv {
+function serverEnv(port: number, baseUrl: string, dataDir: string, seedDemo: boolean): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const name of Object.keys(env)) {
     if (
@@ -61,7 +78,7 @@ function serverEnv(port: number, baseUrl: string, dataDir: string): NodeJS.Proce
     PGLITE_DIR: path.join(dataDir, 'pglite'),
     STORAGE_DIR: path.join(dataDir, 'storage'),
     STORAGE_DRIVER: 'fs',
-    SEED_DEMO: 'false',
+    SEED_DEMO: seedDemo ? 'true' : 'false',
     AUTO_MIGRATE: 'true',
     RUN_WORKER: 'true',
     LLM_PROVIDER: 'simulator',
@@ -225,7 +242,15 @@ async function main(): Promise<number> {
   }
 
   const specTimeoutMs = Math.max(10, Number(process.env.E2E_SPEC_TIMEOUT) || 300) * 1000;
-  const dataDir = mkdtempSync(path.join(os.tmpdir(), 'studio-e2e-'));
+  const phases: Phase[] = specs
+    .filter((name) => !(name === DEMO_SPEC && process.env.E2E_SEED_DEMO === '0'))
+    .map((name) => ({ label: name.replace(/\.e2e\.ts$/, ''), specs: [name], seedDemo: name === DEMO_SPEC }));
+  const total = phases.reduce((n, phase) => n + phase.specs.length, 0);
+  if (total === 0) {
+    console.error('The only selected spec is demo.e2e.ts, which E2E_SEED_DEMO=0 skips.');
+    return 2;
+  }
+  const dataRoot = mkdtempSync(path.join(os.tmpdir(), 'studio-e2e-'));
   const agentsFileExisted = existsSync(agentsFile);
   let server: RunningServer | null = null;
   let browser: Browser | null = null;
@@ -237,8 +262,8 @@ async function main(): Promise<number> {
     await stopServer(server);
     server = null;
     removeGeneratedAgentsFile(agentsFileExisted);
-    if (process.env.E2E_KEEP === '1') console.log(`Kept ${dataDir}`);
-    else rmSync(dataDir, { recursive: true, force: true });
+    if (process.env.E2E_KEEP === '1') console.log(`Kept ${dataRoot}`);
+    else rmSync(dataRoot, { recursive: true, force: true });
   };
   let interrupted = false;
   const onSignal = () => {
@@ -250,37 +275,53 @@ async function main(): Promise<number> {
   process.once('SIGTERM', onSignal);
 
   try {
-    const port = Number(process.env.E2E_PORT) || (await freePort());
-    const baseUrl = `http://127.0.0.1:${port}`;
-    console.log(`Starting the app on ${baseUrl} (data in ${dataDir})`);
-    server = startServer(port, serverEnv(port, baseUrl, dataDir), path.join(dataDir, 'server.log'));
-    await waitUntilReady(baseUrl, server);
-    console.log(`Server ready (PID ${server.child.pid}). Running ${specs.length} spec${specs.length === 1 ? '' : 's'}.`);
-
-    browser = await chromium.launch();
-    for (const name of specs) {
-      const started = Date.now();
-      const seconds = () => `${((Date.now() - started) / 1000).toFixed(1)} s`;
+    for (const phase of phases) {
+      const dataDir = path.join(dataRoot, phase.label);
+      mkdirSync(dataDir, { recursive: true });
+      const port = Number(process.env.E2E_PORT) || (await freePort());
+      const baseUrl = `http://127.0.0.1:${port}`;
+      // demo.e2e.ts checks this switch: it runs only against a server that seeds the samples.
+      if (phase.seedDemo) process.env.E2E_SEED_DEMO = '1';
+      else delete process.env.E2E_SEED_DEMO;
       try {
-        const loaded = (await import(pathToFileURL(path.join(specDir, name)).href)) as { default?: unknown };
-        if (typeof loaded.default !== 'function') throw new Error('The spec has no default export function.');
-        await withTimeout((loaded.default as E2ESpec)({ baseUrl, browser }), specTimeoutMs, name);
-        console.log(`PASS ${name} (${seconds()})`);
+        console.log(`[${phase.label}] Starting the app on ${baseUrl}${phase.seedDemo ? ' with the demo seed' : ''} (data in ${dataDir})`);
+        server = startServer(port, serverEnv(port, baseUrl, dataDir, phase.seedDemo), path.join(dataDir, 'server.log'));
+        await waitUntilReady(baseUrl, server);
+        console.log(`[${phase.label}] Server ready (PID ${server.child.pid}). Running ${phase.specs.length} spec${phase.specs.length === 1 ? '' : 's'}.`);
+
+        browser ??= await chromium.launch();
+        let phaseFailures = 0;
+        for (const name of phase.specs) {
+          const started = Date.now();
+          const seconds = () => `${((Date.now() - started) / 1000).toFixed(1)} s`;
+          try {
+            const loaded = (await import(pathToFileURL(path.join(specDir, name)).href)) as { default?: unknown; timeoutSeconds?: unknown };
+            if (typeof loaded.default !== 'function') throw new Error('The spec has no default export function.');
+            // A spec that waits on background jobs may ask for more time (never less than E2E_SPEC_TIMEOUT).
+            const own = typeof loaded.timeoutSeconds === 'number' ? loaded.timeoutSeconds * 1000 : 0;
+            await withTimeout((loaded.default as E2ESpec)({ baseUrl, browser }), Math.max(specTimeoutMs, own), name);
+            console.log(`PASS ${name} (${seconds()})`);
+          } catch (error) {
+            phaseFailures += 1;
+            console.log(`FAIL ${name} (${seconds()})`);
+            console.log(`  ${(error instanceof Error ? (error.stack ?? error.message) : String(error)).split('\n').join('\n  ')}`);
+          }
+        }
+        failures += phaseFailures;
+        if (phaseFailures > 0) console.log(`\n[${phase.label}] Last server output:\n${tail(server.output())}`);
       } catch (error) {
         failures += 1;
-        console.log(`FAIL ${name} (${seconds()})`);
-        console.log(`  ${(error instanceof Error ? (error.stack ?? error.message) : String(error)).split('\n').join('\n  ')}`);
+        console.error(`FAIL harness (${phase.label}): ${error instanceof Error ? error.message : String(error)}`);
+      } finally {
+        await stopServer(server);
+        server = null;
       }
     }
-    if (failures > 0) console.log(`\nLast server output:\n${tail(server.output())}`);
-  } catch (error) {
-    failures += 1;
-    console.error(`FAIL harness: ${error instanceof Error ? error.message : String(error)}`);
   } finally {
     await cleanUp();
   }
 
-  console.log(failures === 0 ? `\n${specs.length} of ${specs.length} specs passed.` : `\n${failures} of ${specs.length} specs failed.`);
+  console.log(failures === 0 ? `\n${total} of ${total} specs passed.` : `\n${failures} of ${total} specs failed.`);
   return failures === 0 ? 0 : 1;
 }
 

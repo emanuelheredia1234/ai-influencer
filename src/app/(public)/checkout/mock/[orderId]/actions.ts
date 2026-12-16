@@ -14,7 +14,7 @@ export async function payAction(orderId: string, _previous: ActionResult<never> 
     const id = orderIdSchema.parse(orderId);
     const email = paySchema.parse({ email: formData.get('email') || undefined }).email;
     const viewer = await getOptionalCtx();
-    const { redirectUrl } = await payMockCheckout(id, { email: email ?? null }, { viewer: { workspaceId: viewer?.workspaceId ?? null } });
+    const { redirectUrl } = await payMockCheckout(id, { email: email ?? null }, { viewer: { workspaceId: viewer?.workspaceId ?? null, role: viewer?.actor.role ?? null } });
     redirect(redirectUrl);
   });
 }

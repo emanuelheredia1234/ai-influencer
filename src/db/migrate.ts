@@ -30,7 +30,9 @@ function checksum(text: string): string {
  */
 export async function runMigrations(raw: RawSql, opts: { lock?: boolean; dir?: string } = {}): Promise<MigrationResult> {
   const dir = opts.dir ?? migrationsDir();
-  const files = readdirSync(dir)
+  // The turbopackIgnore comments keep the Next.js build from tracing the whole project for
+  // these runtime paths (the migrations folder is read from disk at boot).
+  const files = readdirSync(/* turbopackIgnore: true */ dir)
     .filter((f) => /^\d{4}_.+\.sql$/.test(f))
     .sort();
 
@@ -57,7 +59,7 @@ export async function runMigrations(raw: RawSql, opts: { lock?: boolean; dir?: s
 
     const applied: string[] = [];
     for (const file of files) {
-      const text = readFileSync(path.join(dir, file), 'utf8');
+      const text = readFileSync(/* turbopackIgnore: true */ path.join(/* turbopackIgnore: true */ dir, file), 'utf8');
       const sum = checksum(text);
       const previous = done.get(file);
       if (previous) {

@@ -25,6 +25,35 @@ export interface ActivityInput {
 
 const MAX_SUMMARY = 500;
 
+/** Activity entry the demo seed writes first, before the sample has any job. */
+export const DEMO_SEEDING_ACTION = 'demo.seeding';
+
+/**
+ * Activity entry the demo seed writes last, with the sample's clock in `detail.clock`. A sample
+ * workspace with the first entry and without this one is still being created: the job queue
+ * keeps general workers away from it.
+ */
+export const DEMO_SEEDED_ACTION = 'demo.seeded';
+
+/**
+ * The fixed clock of a finished sample workspace: the time its history stops. Null for every
+ * other workspace and for a sample whose seed has not finished. Reports use it as "now" when
+ * no period is chosen, so the sample shows its figures whatever the real date is.
+ */
+export async function sampleClock(ctx: Ctx): Promise<Date | null> {
+  if (!ctx.workspace.isDemo) return null;
+  const [row] = await ctx.db((tx) =>
+    tx
+      .select({ detail: activityLog.detail })
+      .from(activityLog)
+      .where(and(eq(activityLog.workspaceId, ctx.workspaceId), eq(activityLog.action, DEMO_SEEDED_ACTION)))
+      .limit(1),
+  );
+  const clock = row?.detail.clock;
+  const date = typeof clock === 'string' ? new Date(clock) : null;
+  return date && !Number.isNaN(date.getTime()) ? date : null;
+}
+
 /**
  * Row values for an activity entry. Exported for the few core writers that already hold a
  * system transaction (identity changes); everything else calls `logActivity`.

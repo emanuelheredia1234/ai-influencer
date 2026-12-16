@@ -120,20 +120,20 @@ describe('R3: test-mode payments in a real workspace', () => {
     const shop = await setupShop(clock);
     const other = await setupShop(clock, { name: 'Elsewhere' });
     const { orderId } = await checkout(shop, null);
-    expect((await getMockCheckout(orderId, { now: clock.now, viewer: { workspaceId: null } }))?.payAllowed).toBe(false);
-    await expect(payMockCheckout(orderId, {}, { now: clock.now, viewer: { workspaceId: null } })).rejects.toBeInstanceOf(ForbiddenError);
-    await expect(payMockCheckout(orderId, {}, { now: clock.now, viewer: { workspaceId: other.ctx.workspaceId } })).rejects.toBeInstanceOf(
+    expect((await getMockCheckout(orderId, { now: clock.now, viewer: { workspaceId: null, role: null } }))?.payAllowed).toBe(false);
+    await expect(payMockCheckout(orderId, {}, { now: clock.now, viewer: { workspaceId: null, role: null } })).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(payMockCheckout(orderId, {}, { now: clock.now, viewer: { workspaceId: other.ctx.workspaceId, role: 'owner' } })).rejects.toBeInstanceOf(
       ForbiddenError,
     );
     expect((await getOrder(shop.ctx, orderId))?.order.status).toBe('awaiting_payment');
-    expect((await getMockCheckout(orderId, { now: clock.now, viewer: { workspaceId: shop.ctx.workspaceId } }))?.payAllowed).toBe(true);
-    await payMockCheckout(orderId, {}, { now: clock.now, viewer: { workspaceId: shop.ctx.workspaceId } });
+    expect((await getMockCheckout(orderId, { now: clock.now, viewer: { workspaceId: shop.ctx.workspaceId, role: 'owner' } }))?.payAllowed).toBe(true);
+    await payMockCheckout(orderId, {}, { now: clock.now, viewer: { workspaceId: shop.ctx.workspaceId, role: 'owner' } });
     expect((await getOrder(shop.ctx, orderId))?.order.status).toBe('paid');
 
     const demo = await setupShop(clock, { name: 'Sample', isDemo: true });
     const sample = await checkout(demo, null);
-    expect((await getMockCheckout(sample.orderId, { now: clock.now, viewer: { workspaceId: null } }))?.payAllowed).toBe(true);
-    await payMockCheckout(sample.orderId, {}, { now: clock.now, viewer: { workspaceId: null } });
+    expect((await getMockCheckout(sample.orderId, { now: clock.now, viewer: { workspaceId: null, role: null } }))?.payAllowed).toBe(true);
+    await payMockCheckout(sample.orderId, {}, { now: clock.now, viewer: { workspaceId: null, role: null } });
     expect((await getOrder(demo.ctx, sample.orderId))?.order.status).toBe('paid');
   });
 });

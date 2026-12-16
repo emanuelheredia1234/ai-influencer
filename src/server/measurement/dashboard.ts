@@ -79,6 +79,8 @@ export interface Dashboard {
   conversion: ConversionRow[];
   funnel: FunnelTable;
   feed: Pick<FeedHealth, 'status' | 'reason' | 'salesRecommendationsAllowed' | 'source'>;
+  /** Test-mode payments of the month, left out of every figure (no money moved). */
+  testOrders: number;
   note: string;
 }
 
@@ -290,6 +292,7 @@ export async function buildDashboard(ctx: Ctx, month: Month): Promise<Dashboard>
       salesRecommendationsAllowed: feed.salesRecommendationsAllowed,
       source: feed.source,
     },
+    testOrders: sales.testOrders,
     note: 'After listed costs: before taxes, labor and other unlisted costs.',
   };
 }
@@ -297,7 +300,7 @@ export async function buildDashboard(ctx: Ctx, month: Month): Promise<Dashboard>
 /** The revenue dashboard of a month (default: the current month). */
 export async function dashboard(ctx: Ctx, input: { period?: string | null } = {}): Promise<Dashboard> {
   requireRole(ctx, 'viewer');
-  const period = resolvePeriod(ctx, input.period);
+  const period = await resolvePeriod(ctx, input.period);
   return buildDashboard(ctx, await loadMonth(ctx, period));
 }
 

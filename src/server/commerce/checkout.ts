@@ -18,7 +18,7 @@ import { BlockedError, NotFoundError, ValidationError, isUniqueViolation } from 
 import { newId, newSecretToken } from '@/lib/ids';
 import { formatMoney } from '@/lib/money';
 import { MINUTE } from '@/lib/time';
-import { enqueueJob, logActivity, type Ctx } from '@/server/core';
+import { enqueueJob, logActivity, sampleClock, type Ctx } from '@/server/core';
 import { getPaymentProvider } from '@/server/providers/payments';
 import { recordServerEvent, resolveSessionRefIn, type ResolvedSession } from '@/server/traffic';
 import { findWorkspaceOfLandingVersion, readCheckoutTarget, readClickLink } from './external-reads';
@@ -114,7 +114,14 @@ function assertSellable(target: Awaited<ReturnType<typeof readCheckoutTarget>>):
 export async function startCheckout(
   ctx: Ctx,
   rawInput: CheckoutInput,
-  opts: { baseUrl?: string | null } = {},
+  opts: {
+    baseUrl?: string | null;
+    /**
+     * Who starts the checkout: the workspace of their signed-in studio session, if any. A member
+     * of this workspace testing their own checkout gets the file for a test-mode payment.
+     */
+    viewer?: { workspaceId: string | null };
+  } = {},
 ): Promise<CheckoutStarted> {
   assertOutsideScope('startCheckout');
   const input = checkoutInputSchema.parse(rawInput);
@@ -133,7 +140,12 @@ export async function startCheckout(
     usable?.attributionPermitted && usable.clickId ? await ctx.db((tx) => readClickLink(tx, ctx.workspaceId, usable.clickId!)) : null;
 
   const provider = await getPaymentProvider(ctx);
-  let intentKey = intentKeyOf(usable?.sessionId ?? null, target.offer!.id, now);
+  // A sample workspace's own orders are made by its seed. Once the sample is finished it is a
+  // fixed record: a visitor's mock purchase on a sample page is a test (see countsAsRevenue).
+  const sampleOrder = ctx.workspace.isDemo && (await sampleClock(ctx)) === null;
+  const placedByMember = Boolean(opts.viewer?.workspaceId) && opts.viewer!.workspaceId === ctx.workspaceId;
+  // A member's test and a visitor's checkout in the same browser session are separate orders.
+  let intentKey = `${intentKeyOf(usable?.sessionId ?? null, target.offer!.id, now)}${placedByMember ? ':member' : ''}`;
 
   let order: Order | null = null;
   let reused = false;
@@ -144,7 +156,9 @@ export async function startCheckout(
       session: usable,
       marketing,
       providerId: provider.id,
-      isTest: provider.isTest,
+      isTest: provider.isTest || ctx.workspace.isDemo,
+      isDemo: sampleOrder,
+      placedByMember,
       now,
     });
     if (result.order.status === 'expired' || result.order.status === 'cancelled') {
@@ -188,6 +202,9 @@ async function createOrFindOrder(
     marketing: Awaited<ReturnType<typeof readClickLink>>;
     providerId: 'stripe' | 'mock';
     isTest: boolean;
+    /** Part of the sample record (made while the sample workspace is seeded). */
+    isDemo: boolean;
+    placedByMember: boolean;
     now: Date;
   },
 ): Promise<{ order: Order; created: boolean }> {
@@ -249,7 +266,8 @@ async function createOrFindOrder(
           creativeId: permitted ? (input.marketing?.creativeId ?? null) : null,
           checkoutExpiresAt: new Date(input.now.getTime() + CHECKOUT_TTL_MS),
           isTest: input.isTest,
-          isDemo: ctx.workspace.isDemo,
+          isDemo: input.isDemo,
+          placedByMember: input.placedByMember,
           createdAt: input.now,
           updatedAt: input.now,
         })

@@ -48,7 +48,8 @@ export async function loadPublicLanding(slug: string, visitor: { visitorId: stri
       .from(landingPageVersions)
       .where(and(eq(landingPageVersions.id, assigned.versionId), eq(landingPageVersions.workspaceId, page.workspaceId)))
       .limit(1);
-    const offer = await readOfferVersion(tx, page.workspaceId, page.offerVersionId);
+    // The offer of the version served (a page moves to a new offer by publishing a version).
+    const offer = await readOfferVersion(tx, page.workspaceId, version?.offerVersionId ?? page.offerVersionId);
     const pageHeld = await tx
       .select({ id: holds.id })
       .from(holds)

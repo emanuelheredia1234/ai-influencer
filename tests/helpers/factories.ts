@@ -60,6 +60,8 @@ export async function createTestWorkspace(
         name,
         slug: `${slugify(name, 30)}-${randomToken(6)}`,
         isDemo: opts.isDemo ?? false,
+        // Test workspaces stand in for the deployment's own workspace (environment keys apply).
+        usesDeploymentKeys: !opts.isDemo,
         settings: { ...DEFAULT_WORKSPACE_SETTINGS, ...opts.settings },
       })
       .returning();

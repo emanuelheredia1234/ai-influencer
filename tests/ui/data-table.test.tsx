@@ -67,7 +67,7 @@ describe('DataTable', () => {
     const out = html(<DataTable caption="Ledger" mobile="scroll" columns={columns} rows={rows} rowKey={(row) => row.id} />);
 
     it('scrolls inside its own box, which is named and reachable by keyboard', () => {
-      expect(out).toMatch(/^<div class="overflow-x-auto[^"]*" data-table="scroll" role="region" aria-label="Ledger" tabindex="0">/);
+      expect(out).toMatch(/^<div class="relative overflow-x-auto[^"]*" data-table="scroll" role="region" aria-label="Ledger" tabindex="0">/);
       expect(out).toContain('min-width:36rem');
       expect(out).not.toContain('dt-stack');
     });

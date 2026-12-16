@@ -44,6 +44,77 @@ export function onOfferChanged(name: string, listener: OfferChangeListener): () 
   };
 }
 
+/** An offer version was superseded (replaced by a newer version). */
+export interface OfferSupersededEvent {
+  productId: string;
+  offerVersionId: string;
+  versionNo: number;
+  note: string;
+}
+
+export type OfferSupersededListener = (ctx: Ctx, event: OfferSupersededEvent) => Promise<void>;
+
+const supersededRegistry = globalThis as unknown as { __evidenceOfferSupersededListeners?: Map<string, OfferSupersededListener> };
+function supersededListeners(): Map<string, OfferSupersededListener> {
+  return (supersededRegistry.__evidenceOfferSupersededListeners ??= new Map());
+}
+
+/**
+ * Hear when an offer version is superseded (e.g. traffic telling the owner that a published page
+ * still sells it). Runs after the change has committed, outside any transaction; a failing
+ * listener is logged and does not undo the change. Returns a function that removes it.
+ */
+export function onOfferSuperseded(name: string, listener: OfferSupersededListener): () => void {
+  supersededListeners().set(name, listener);
+  return () => {
+    if (supersededListeners().get(name) === listener) supersededListeners().delete(name);
+  };
+}
+
+/** Tell the superseded-offer listeners once the caller's transaction has committed. */
+export async function notifyOfferSuperseded(ctx: Ctx, event: OfferSupersededEvent): Promise<void> {
+  const sys: Ctx = { ...ctx, actor: { type: 'system', id: null, role: null, name: 'Offer change' } };
+  await afterCommit(async () => {
+    for (const listener of supersededListeners().values()) await listener(sys, event);
+  });
+}
+
+/** A price conflict that suppressed price copy and held the drafts, pages and posts stating it. */
+export interface PriceConflictEvent {
+  productId: string;
+  conflictId: string;
+  reason: string;
+  /** Subjects held by this conflict (`type:id`). */
+  held: string[];
+}
+
+export type PriceConflictListener = (ctx: Ctx, event: PriceConflictEvent) => Promise<void>;
+
+const conflictRegistry = globalThis as unknown as { __evidencePriceConflictListeners?: Map<string, PriceConflictListener> };
+function conflictListeners(): Map<string, PriceConflictListener> {
+  return (conflictRegistry.__evidencePriceConflictListeners ??= new Map());
+}
+
+/**
+ * Hear about a price conflict as soon as its holds are placed: unlike `onOfferChanged`, the
+ * listener runs INSIDE the transaction that opens the conflict, so what it changes (e.g.
+ * creative taking held renders off the public) commits or rolls back with the holds. Keep it
+ * to database work; a failure fails the price check. The context acts as the system (the price
+ * check, not whoever triggered it, decides). Returns a function that removes the listener.
+ */
+export function onPriceConflict(name: string, listener: PriceConflictListener): () => void {
+  conflictListeners().set(name, listener);
+  return () => {
+    if (conflictListeners().get(name) === listener) conflictListeners().delete(name);
+  };
+}
+
+/** Run the price-conflict listeners in the caller's open transaction. */
+export async function notifyPriceConflict(ctx: Ctx, event: PriceConflictEvent): Promise<void> {
+  const sys: Ctx = { ...ctx, actor: { type: 'system', id: null, role: null, name: 'Price check' } };
+  for (const listener of conflictListeners().values()) await listener(sys, event);
+}
+
 /** Offer fields whose stored values differ between two versions. */
 export function changedFields(a: OfferVersion, b: OfferVersion): OfferField[] {
   const value = (o: OfferVersion, f: OfferField): unknown => {

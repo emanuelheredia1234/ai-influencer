@@ -63,21 +63,69 @@ function weakest(labels: EvidenceLabel[]): EvidenceLabel {
   return 'observed';
 }
 
-/** The month's ledger, grouped by currency and kind. */
-export async function monthlyLedger(ctx: Ctx, period: string): Promise<MonthlyLedger> {
-  requireRole(ctx, 'viewer');
-  if (!isPeriod(period)) throw new ValidationError('A period looks like 2026-12.');
+type LedgerEntryRow = typeof ledgerEntries.$inferSelect;
+
+/** A month's postings, split into money and postings of test-mode orders (see countsAsRevenue). */
+async function postingsOfMonth(ctx: Ctx, period: string): Promise<{ money: LedgerEntryRow[]; testEntries: number }> {
   const joined = await ctx.db((tx) =>
     tx
       .select({ entry: ledgerEntries, order: { isTest: orders.isTest, isDemo: orders.isDemo } })
       .from(ledgerEntries)
       .leftJoin(orders, and(eq(orders.id, ledgerEntries.orderId), eq(orders.workspaceId, ledgerEntries.workspaceId)))
       .where(and(eq(ledgerEntries.workspaceId, ctx.workspaceId), eq(ledgerEntries.period, period)))
-      .orderBy(asc(ledgerEntries.occurredAt)),
+      .orderBy(asc(ledgerEntries.occurredAt), asc(ledgerEntries.id)),
   );
   // Postings of test-mode orders stay in the table (and in the order's trace) but are not money.
   const testEntries = joined.filter((r) => r.order !== null && !countsAsRevenue(r.order)).length;
-  const rows = joined.filter((r) => r.order === null || countsAsRevenue(r.order)).map((r) => r.entry);
+  return { money: joined.filter((r) => r.order === null || countsAsRevenue(r.order)).map((r) => r.entry), testEntries };
+}
+
+/** One money posting of a month, with what it is allocated to. */
+export interface LedgerPosting {
+  id: string;
+  kind: LedgerKind;
+  amountMinor: number;
+  currency: string;
+  label: EvidenceLabel;
+  orderId: string | null;
+  productId: string | null;
+  campaignId: string | null;
+  creativeId: string | null;
+  presenterId: string | null;
+  allocationRule: string | null;
+  memo: string;
+}
+
+/**
+ * The month's individual postings that are money (all currencies, oldest first): exactly the
+ * rows `monthlyLedger` adds up, so any report built from them reconciles to it. Postings of
+ * test-mode orders are left out (countsAsRevenue).
+ */
+export async function monthPostings(ctx: Ctx, period: string): Promise<LedgerPosting[]> {
+  requireRole(ctx, 'viewer');
+  if (!isPeriod(period)) throw new ValidationError('A period looks like 2026-12.');
+  const { money } = await postingsOfMonth(ctx, period);
+  return money.map((e) => ({
+    id: e.id,
+    kind: e.kind,
+    amountMinor: e.amountMinor,
+    currency: e.currency,
+    label: e.label,
+    orderId: e.orderId,
+    productId: e.productId,
+    campaignId: e.campaignId,
+    creativeId: e.creativeId,
+    presenterId: e.presenterId,
+    allocationRule: e.allocationRule,
+    memo: e.memo,
+  }));
+}
+
+/** The month's ledger, grouped by currency and kind. */
+export async function monthlyLedger(ctx: Ctx, period: string): Promise<MonthlyLedger> {
+  requireRole(ctx, 'viewer');
+  if (!isPeriod(period)) throw new ValidationError('A period looks like 2026-12.');
+  const { money: rows, testEntries } = await postingsOfMonth(ctx, period);
   const byCurrency = new Map<string, typeof rows>();
   for (const row of rows) byCurrency.set(row.currency, [...(byCurrency.get(row.currency) ?? []), row]);
   const home = ctx.workspace.settings.currency.toUpperCase();
@@ -143,15 +191,7 @@ export interface SalesSummary extends SalesFigures {
 export async function salesSummary(ctx: Ctx, input: { period: string; campaignId?: string | null; creativeId?: string | null }): Promise<SalesSummary> {
   requireRole(ctx, 'viewer');
   if (!isPeriod(input.period)) throw new ValidationError('A period looks like 2026-12.');
-  const { start, end } = periodBounds(input.period, ctx.workspace.settings.timezone);
-  const paid = await ctx.db((tx) =>
-    tx
-      .select()
-      .from(orders)
-      .where(and(eq(orders.workspaceId, ctx.workspaceId), eq(orders.status, 'paid'), gte(orders.paidAt, start), lt(orders.paidAt, end))),
-  );
-  const attributions = paid.length > 0 ? await listAttributions(ctx, { orderIds: paid.map((o) => o.id) }) : [];
-  const byOrder = new Map(attributions.map((a) => [a.orderId, a]));
+  const { paid, byOrder } = await paidOrdersOfMonth(ctx, input.period);
   // Test-mode payments outside the sample workspace are not sales (see countsAsRevenue).
   const credited = paid.filter((o) => {
     const a = byOrder.get(o.id);
@@ -189,4 +229,47 @@ export async function salesSummary(ctx: Ctx, input: { period: string; campaignId
   });
   const main = figures.find((f) => f.currency === home)!;
   return { ...main, period: input.period, testOrders, byCurrency: figures.filter((f) => f.paidOrders > 0 || f.currency === home) };
+}
+
+/** Orders paid in the month (workspace time zone) with their attribution, test-mode ones included. */
+async function paidOrdersOfMonth(ctx: Ctx, period: string) {
+  const { start, end } = periodBounds(period, ctx.workspace.settings.timezone);
+  const paid = await ctx.db((tx) =>
+    tx
+      .select()
+      .from(orders)
+      .where(and(eq(orders.workspaceId, ctx.workspaceId), eq(orders.status, 'paid'), gte(orders.paidAt, start), lt(orders.paidAt, end))),
+  );
+  const attributions = paid.length > 0 ? await listAttributions(ctx, { orderIds: paid.map((o) => o.id) }) : [];
+  return { paid, byOrder: new Map(attributions.map((a) => [a.orderId, a])) };
+}
+
+export interface CreativeOrderCounts {
+  creativeId: string;
+  /** Paid orders of the month credited to the creative, every currency. */
+  paidOrders: number;
+  /** Of those, orders refunded in full (whenever the refund happened). */
+  fullRefunds: number;
+}
+
+/**
+ * Paid and fully refunded orders per credited creative for one month: the same orders
+ * `salesSummary({ creativeId })` counts (test-mode payments left out), all creatives in one
+ * read. Creatives without a credited order are absent.
+ */
+export async function creativeOrderCounts(ctx: Ctx, period: string): Promise<CreativeOrderCounts[]> {
+  requireRole(ctx, 'viewer');
+  if (!isPeriod(period)) throw new ValidationError('A period looks like 2026-12.');
+  const { paid, byOrder } = await paidOrdersOfMonth(ctx, period);
+  const out = new Map<string, CreativeOrderCounts>();
+  for (const order of paid) {
+    if (!countsAsRevenue(order)) continue;
+    const creativeId = byOrder.get(order.id)?.creativeId;
+    if (!creativeId) continue;
+    const entry = out.get(creativeId) ?? { creativeId, paidOrders: 0, fullRefunds: 0 };
+    entry.paidOrders++;
+    if (order.refundedMinor >= order.amountMinor) entry.fullRefunds++;
+    out.set(creativeId, entry);
+  }
+  return [...out.values()].sort((a, b) => a.creativeId.localeCompare(b.creativeId));
 }

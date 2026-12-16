@@ -11,11 +11,8 @@
  *   checkout and payment, but the clicks and visits that did not buy (2,500 clicks, 1,200
  *   sessions) are written in bulk, with the same columns the redirect and the session
  *   handshake write, so seeding stays fast. They carry no personal data (random opaque keys).
- * - The deliverable file of the sample product (evidence `products.deliverable_asset_id`):
- *   no exported function sets it yet; without it a paid sample order has nothing to deliver.
  */
-import { and, eq } from 'drizzle-orm';
-import { clicks, platformMetrics, products, sessionClicks, visitorSessions } from '@/db/schema';
+import { clicks, platformMetrics, sessionClicks, visitorSessions } from '@/db/schema';
 import { hashToken, sha256Hex } from '@/lib/crypto';
 import { newId, newSecretToken } from '@/lib/ids';
 import type { Ctx } from '@/server/core';
@@ -34,15 +31,6 @@ export async function recordPlatformViews(ctx: Ctx, input: { publicationId: stri
       label: 'observed',
       raw: { source: 'demo_seed', platform: input.channel, sample: true },
     }),
-  );
-}
-
-export async function setProductDeliverable(ctx: Ctx, productId: string, assetId: string): Promise<void> {
-  await ctx.db((tx) =>
-    tx
-      .update(products)
-      .set({ deliverableAssetId: assetId })
-      .where(and(eq(products.workspaceId, ctx.workspaceId), eq(products.id, productId))),
   );
 }
 
@@ -76,6 +64,7 @@ export async function recordBulkTraffic(ctx: Ctx, input: BulkTraffic): Promise<v
     lastClickId: click.id,
     lastClickAt: click.occurredAt,
     consent: 'unset' as const,
+    consentMode: ctx.workspace.settings.consentMode,
     device: 'mobile' as const,
     startedAt: new Date(click.occurredAt.getTime() + 20_000),
     lastSeenAt: new Date(click.occurredAt.getTime() + 80_000),

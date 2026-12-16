@@ -15,14 +15,14 @@ import {
   grantRights,
   importFileSource,
   listClaims,
+  listDeliverableFiles,
   listSampleAssets,
+  setProductDeliverable,
   type OfferVersion,
   type Product,
 } from '@/server/evidence';
 import { buildSamplePlannerPdf } from '@/server/media';
 import type { Seed } from './context';
-import { readSourceFileAsset } from './external-reads';
-import { setProductDeliverable } from './historical-writes';
 
 export interface MondayMap {
   product: Product;
@@ -81,8 +81,9 @@ export async function seedMondayMap(seed: Seed, opts: { presenters?: boolean } =
   if (!sample) throw new Error('Demo seed: the page 4 sample was not rendered.');
 
   // The paid file buyers receive is the uploaded PDF itself (private, never public).
-  const fileAssetId = await readSourceFileAsset(ctx, imported.version.id);
-  if (fileAssetId) await setProductDeliverable(ctx, product.id, fileAssetId);
+  const file = (await listDeliverableFiles(ctx, product.id)).find((f) => f.sourceVersionId === imported.version.id);
+  if (!file) throw new Error('Demo seed: the uploaded Monday Map file was not stored.');
+  await setProductDeliverable(ctx, product.id, file.assetId);
 
   let nora: MondayMap['nora'] = null;
   let eli: MondayMap['eli'] = null;

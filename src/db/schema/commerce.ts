@@ -57,6 +57,11 @@ export const orders = pgTable(
     consentState: text('consent_state').$type<ConsentState>().notNull().default('unset'),
     isTest: boolean('is_test').notNull().default(false),
     isDemo: boolean('is_demo').notNull().default(false),
+    /**
+     * The checkout was started by a signed-in member of this workspace (the owner testing their
+     * own checkout). A test-mode payment outside the sample workspace delivers the file only then.
+     */
+    placedByMember: boolean('placed_by_member').notNull().default(false),
     paidAt: ts('paid_at'),
     failedAt: ts('failed_at'),
     failureReason: text('failure_reason'),

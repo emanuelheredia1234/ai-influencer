@@ -33,6 +33,11 @@ interface HoldTarget {
   updatedAt?: PgColumn;
   /** Statuses in which the record is finished with; a change elsewhere no longer holds it. */
   retired: readonly string[];
+  /**
+   * Statuses in which the record is held together with anything it depends on: a hold placed
+   * on one of its dependencies holds it too, at once, with the same reason and cause.
+   */
+  heldWithDependencies?: readonly string[];
   label: string;
 }
 
@@ -83,6 +88,8 @@ const HOLD_TARGETS = {
     status: publications.status,
     updatedAt: publications.updatedAt,
     retired: ['cancelled', 'failed'],
+    // F2 "hold affected posts": a post ready to go out stops as soon as its script or offer is held.
+    heldWithDependencies: ['approved', 'scheduled'],
     label: 'Publication',
   },
   landing_page: {
@@ -383,10 +390,41 @@ export async function placeHold(ctx: Ctx, input: HoldInput): Promise<PlacedHold>
         summary: `Held: ${input.reason}`,
         detail: { holdId: inserted.id, reasonCode: input.reasonCode, causedByType, causedById, previousStatus },
       });
+      await holdWithDependency(ctx, tx, input);
       return { hold: inserted, created: true };
     }
     throw new Error('Could not place the hold: it kept changing underneath this request.');
   });
+}
+
+/**
+ * A new hold on a subject also holds the records that follow their dependencies'
+ * holds (`heldWithDependencies`) and are in one of those statuses. They carry the same reason
+ * code and cause (the held subject when the hold has none), so releasing by that cause
+ * releases them together.
+ */
+async function holdWithDependency(ctx: Ctx, tx: Tx, input: HoldInput): Promise<void> {
+  const dependents = await listDependents(ctx, { type: input.subjectType as DependsOnType, id: input.subjectId });
+  for (const dependent of dependents) {
+    const target = targetOf(dependent.dependentType);
+    if (!target?.heldWithDependencies) continue;
+    const result = await tx.execute(
+      sql`select ${target.status} as status from ${target.table}
+          where ${target.id} = ${dependent.dependentId} and ${target.workspaceId} = ${ctx.workspaceId}`,
+    );
+    const status = rowsOf<{ status: string }>(result)[0]?.status;
+    if (status === undefined || !target.heldWithDependencies.includes(status)) continue;
+    await placeHold(ctx, {
+      subjectType: dependent.dependentType,
+      subjectId: dependent.dependentId,
+      reasonCode: input.reasonCode,
+      reason: input.reason,
+      detail: { ...(input.detail ?? {}), heldWith: { subjectType: input.subjectType, subjectId: input.subjectId } },
+      causedByType: input.causedByType ?? input.subjectType,
+      causedById: input.causedById ?? input.subjectId,
+      workflow: input.workflow,
+    });
+  }
 }
 
 export interface HeldSubject {

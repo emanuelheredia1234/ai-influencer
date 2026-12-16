@@ -5,8 +5,9 @@
  * currency and offer version are resolved on the server. Answers 303 to the provider's hosted
  * checkout (or, for `Accept: application/json`, the URL as JSON).
  */
+import { readBodyText } from '@/lib/body';
 import { isAppError } from '@/lib/errors';
-import { publicCtx } from '@/server/core';
+import { getOptionalCtx, publicCtx } from '@/server/core';
 import { parseCheckoutRequest, resolveCheckoutWorkspace, startCheckout } from '@/server/commerce';
 
 export const dynamic = 'force-dynamic';
@@ -23,8 +24,8 @@ function errorPage(status: number, message: string): Response {
 }
 
 async function readBody(request: Request): Promise<unknown> {
-  const text = await request.text();
-  if (text.length > MAX_BODY) return null;
+  const text = await readBodyText(request, MAX_BODY);
+  if (text === null) return null;
   const type = request.headers.get('content-type') ?? '';
   if (type.includes('application/json')) {
     try {
@@ -47,7 +48,9 @@ export async function POST(request: Request): Promise<Response> {
     const workspaceId = await resolveCheckoutWorkspace(input.landingPageVersionId);
     if (!workspaceId) return fail(404, 'not_found', 'This page is no longer available.');
     const ctx = await publicCtx(workspaceId);
-    const started = await startCheckout(ctx, input);
+    // A signed-in member testing their own checkout (see commerce withholdsTestDelivery).
+    const viewer = await getOptionalCtx();
+    const started = await startCheckout(ctx, input, { viewer: { workspaceId: viewer?.workspaceId ?? null } });
     if (wantsJson) {
       return Response.json({ ok: true, orderNumber: started.orderNumber, redirectUrl: started.redirectUrl }, { headers: { 'cache-control': 'no-store' } });
     }

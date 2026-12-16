@@ -20,6 +20,7 @@ import {
   type PipelineStep,
 } from '@/ui';
 import { resumePreviewAction } from '../actions';
+import { PilotWeeks } from '../../campaigns/_parts/pilot-weeks';
 import { AutoRefresh } from './auto-refresh';
 
 export const metadata: Metadata = { title: 'Campaign preview' };
@@ -193,6 +194,11 @@ export default async function PreviewRunPage({ params }: { params: Promise<{ run
                 </li>
               ))}
             </ol>
+          </Card>
+        ) : null}
+        {plan?.weeks?.length ? (
+          <Card eyebrow="Coordinator plan" title="Four-week pilot" padded={false}>
+            <PilotWeeks weeks={plan.weeks} reportingWindowClosesOn={plan.reportingWindowClosesOn} />
           </Card>
         ) : null}
 

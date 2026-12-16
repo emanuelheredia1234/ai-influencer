@@ -2,11 +2,11 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import { scriptRevisions } from '@/db/schema';
 import { errorMessage, isAppError } from '@/lib/errors';
-import { enqueueJob, registerJobHandler, type Ctx, type Job, type JobOutcome } from '@/server/core';
-import { onOfferChanged, type OfferChange } from '@/server/evidence';
+import { enqueueJob, registerJobEndedHook, registerJobHandler, type Ctx, type Job, type JobOutcome } from '@/server/core';
+import { onOfferChanged, onPriceConflict, type OfferChange } from '@/server/evidence';
 import { runExportBuild } from './exports';
 import { runQualityCheck } from './quality';
-import { runRenderJob, withdrawStaleRenders } from './renders';
+import { closeRenderOfEndedJob, runRenderJob, withdrawStaleRenders } from './renders';
 import { draftScript, followOfferVersion, regenerateDraft } from './scripts';
 import { SUBJECT } from './types';
 
@@ -63,6 +63,8 @@ export function registerCreativeJobs(): void {
   registerJobHandler('render.run', async (job, run) =>
     runRenderJob(run.ctx, job.payload, { signal: run.signal, isCancelRequested: run.isCancelRequested, heartbeat: run.heartbeat, jobId: job.id }),
   );
+  // A render whose job ended without the handler closing it (pause, worker crash) is closed and its money freed.
+  registerJobEndedHook('render.run', (ctx, job) => closeRenderOfEndedJob(ctx, job));
 
   registerJobHandler('quality.check', async (job, run) => {
     const renderId = str(job, 'renderId');
@@ -85,6 +87,12 @@ export function registerCreativeJobs(): void {
     } catch (error) {
       return outcomeOf(error);
     }
+  });
+
+  // A price mismatch holds the scripts stating the price; their approved videos stop being
+  // public in the same transaction, not when someone next asks for the latest render.
+  onPriceConflict('creative', async (ctx, event) => {
+    if (event.held.length > 0) await withdrawStaleRenders(ctx);
   });
 
   onOfferChanged('creative', async (ctx, change) => {

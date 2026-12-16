@@ -11,6 +11,8 @@ export interface CtxWorkspace {
   name: string;
   slug: string;
   isDemo: boolean;
+  /** May fall back to the deployment's environment keys (system-set; see providers/credentials.ts). */
+  usesDeploymentKeys: boolean;
   settings: WorkspaceSettings;
   /** Snapshot taken when the context was built. Long-running work re-reads it (see policy.ts). */
   pausedAt: Date | null;
@@ -67,6 +69,7 @@ export function buildCtx(workspace: WorkspaceRow, actor: CtxActor, opts: CtxOpti
       name: workspace.name,
       slug: workspace.slug,
       isDemo: workspace.isDemo,
+      usesDeploymentKeys: workspace.usesDeploymentKeys ?? false,
       settings: resolveWorkspaceSettings(workspace.settings),
       pausedAt: workspace.pausedAt,
     },

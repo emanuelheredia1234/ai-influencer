@@ -35,7 +35,7 @@ export default async function MockCheckoutPage({
   const { orderId } = await params;
   const viewer = await getOptionalCtx();
   const checkout = await getMockCheckout(orderId, {
-    viewer: { workspaceId: viewer?.workspaceId ?? null },
+    viewer: { workspaceId: viewer?.workspaceId ?? null, role: viewer?.actor.role ?? null },
   });
   if (!checkout) notFound();
   const tz = checkout.workspace.timezone;
@@ -102,8 +102,8 @@ export default async function MockCheckoutPage({
             {!checkout.payAllowed ? (
               <Callout tone="info" title="This shop is not taking payments yet">
                 The seller has not connected a payment provider. Only a
-                signed-in member of the shop can complete a simulated payment
-                here.
+                signed-in owner or editor of the shop can complete a simulated
+                payment here.
               </Callout>
             ) : (
               <Card title="Pay (simulated)">

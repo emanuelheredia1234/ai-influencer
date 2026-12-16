@@ -100,10 +100,11 @@ All are optional for local use. A template without values is in [.env.example](.
 | Variable | Purpose | Default |
 |---|---|---|
 | `DATABASE_URL` | Postgres connection | embedded PGlite in `.data/pglite` |
-| `APP_SECRET` | signing + encryption key (≥ 32 chars) | generated into `.data/app-secret` in dev |
+| `APP_SECRET` | signing + encryption key (≥ 32 chars) | generated once and stored in the database (Settings → Connections reports it) |
 | `APP_URL` | public base URL | derived from Replit env or request |
 | `ALLOW_SIGNUP` | allow new workspaces after the first account | `false` |
 | `LLM_PROVIDER`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `LLM_MODEL` | model adapter | simulator |
+| `LLM_PRICE_OVERRIDES` | JSON array of model price rows that replace or add to the built-in table (used for model cost estimates) | built-in prices |
 | `UPLOAD_POST_API_KEY` | publishing | simulator |
 | `UPLOAD_POST_WEBHOOK_SECRET` | verifies Upload-Post webhook deliveries (`whsec_…` from Upload-Post) | none (webhook answers 503) |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | payments | mock checkout |
@@ -118,9 +119,13 @@ All are optional for local use. A template without values is in [.env.example](.
 | `AUTO_MIGRATE` | run migrations on first database use | `true` |
 | `PGLITE_DIR` | embedded database folder | `.data/pglite` |
 | `PORT` | HTTP port | `3000` |
+| `RLS_MODE` | diagnostics only: `off` turns row-level security off outside production (ignored when `NODE_ENV=production`) | unset (RLS on) |
 
 Workspace owners can also enter their own keys on Settings → Connections; a workspace key wins
-over the environment variable.
+over the environment variable. The provider keys in the environment (`UPLOAD_POST_API_KEY`,
+`STRIPE_*`, model and Resend keys) apply only to the deployment's own workspace, the one the
+first account created. Workspaces created later through `ALLOW_SIGNUP=true` use only the keys
+their owners enter, so they never see the operator's social accounts or Stripe account.
 
 ## Simulated vs live
 

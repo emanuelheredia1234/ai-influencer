@@ -59,6 +59,15 @@ export async function expectNoSidewaysScroll(page: Page, where: string): Promise
   check(size.content <= size.screen, `${where}: the page is ${size.content}px wide on a ${size.screen}px screen (sideways scroll).`);
 }
 
+/**
+ * Wait until the page itself stands in `main`, not the console's loading skeleton: the load
+ * event can come while a page's data is still streaming in.
+ */
+export async function pageLoaded(page: Page): Promise<void> {
+  await page.locator('main').first().waitFor({ state: 'visible' });
+  await page.locator('main [role="status"][aria-busy="true"]').first().waitFor({ state: 'detached' });
+}
+
 /** Wait until the app is on `pathname`, whatever the query string. */
 export async function expectPath(page: Page, pathname: string): Promise<void> {
   await page.waitForURL((url) => url.pathname === pathname);

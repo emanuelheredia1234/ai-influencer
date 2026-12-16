@@ -1,7 +1,11 @@
 /**
  * Provider credentials. A workspace can store its own key (encrypted at rest, entered on
- * Settings → Connections); otherwise the deployment's environment variable applies. Demo
- * workspaces never resolve a credential, so every provider falls back to its simulator.
+ * Settings → Connections). The deployment's environment variables apply only to the
+ * deployment's own workspace (`workspaces.uses_deployment_keys`, set by the system for the first
+ * account's workspace and never by a user): a workspace created later
+ * through open sign-up never inherits the operator's keys, so it cannot see the operator's
+ * Upload-Post profiles or create checkouts in the operator's Stripe account. Demo workspaces
+ * never resolve a credential, so every provider falls back to its simulator.
  *
  * Secrets are returned only to server-side provider adapters. They are never logged, never
  * sent to the browser and never placed in model prompts.
@@ -50,6 +54,15 @@ function fromEnvironment(provider: CredentialProvider): string | null {
   return value ? value : null;
 }
 
+/** True for the deployment's own workspace, the only one that may use the environment keys. */
+export function usesDeploymentKeys(ctx: Ctx): boolean {
+  return !ctx.workspace.isDemo && ctx.workspace.usesDeploymentKeys;
+}
+
+function environmentKey(ctx: Ctx, provider: CredentialProvider): string | null {
+  return usesDeploymentKeys(ctx) ? fromEnvironment(provider) : null;
+}
+
 async function storedRow(ctx: Ctx, provider: CredentialProvider) {
   return ctx.db(async (tx) => {
     const [row] = await tx
@@ -85,7 +98,7 @@ export async function resolveCredential(ctx: Ctx, provider: CredentialProvider):
   const row = await storedRow(ctx, provider);
   const stored = row && row.status === 'connected' ? readStored(row.secretEncrypted) : null;
   if (stored && row) return { secret: stored, source: 'workspace', accountId: row.id };
-  const fallback = fromEnvironment(provider);
+  const fallback = environmentKey(ctx, provider);
   return fallback ? { secret: fallback, source: 'environment', accountId: null } : null;
 }
 
@@ -98,7 +111,7 @@ export async function describeCredential(ctx: Ctx, provider: CredentialProvider)
   if (stored && row) {
     return { provider, label, configured: true, source: 'workspace', masked: maskSecret(stored), updatedAt: row.updatedAt };
   }
-  const fallback = fromEnvironment(provider);
+  const fallback = environmentKey(ctx, provider);
   if (fallback) return { provider, label, configured: true, source: 'environment', masked: maskSecret(fallback), updatedAt: null };
   return { provider, label, configured: false, source: 'none', masked: null, updatedAt: null };
 }
@@ -147,7 +160,7 @@ export async function saveCredential(ctx: Ctx, provider: CredentialProvider, sec
   return describeCredential(ctx, provider);
 }
 
-/** Remove the workspace's own key. The environment key, if any, applies again. Owner only. */
+/** Remove the workspace's own key. In the deployment's own workspace the environment key, if any, applies again. Owner only. */
 export async function removeCredential(ctx: Ctx, provider: CredentialProvider): Promise<boolean> {
   requireRole(ctx, 'owner');
   return ctx.db(async (tx) => {

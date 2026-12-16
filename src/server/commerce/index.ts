@@ -9,7 +9,7 @@ export {
   type CheckoutInput,
   type CheckoutStarted,
 } from './checkout';
-export { ingestPaymentEvent, type IngestOptions, type IngestResult } from './webhooks';
+export { MAX_PAYMENT_EVENT_BYTES, ingestPaymentEvent, type IngestOptions, type IngestResult } from './webhooks';
 export { downloadTokenOf, processPaymentEvent, reconcileOrder, type ReconcileResult } from './reconcile';
 export {
   findOrderByPublicToken,
@@ -43,9 +43,13 @@ export {
 } from './orders';
 export {
   LEDGER_LINES,
+  creativeOrderCounts,
+  monthPostings,
   monthlyLedger,
   salesSummary,
+  type CreativeOrderCounts,
   type CurrencyLedger,
+  type LedgerPosting,
   type LedgerLine,
   type MonthlyLedger,
   type SalesFigures,

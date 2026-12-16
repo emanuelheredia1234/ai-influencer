@@ -8,6 +8,7 @@ import { errorMessage } from '@/lib/errors';
 import { newId } from '@/lib/ids';
 import { classifyRequest, referrerHostOf, type Classification } from './classify';
 import { getLinkBySlug } from './links';
+import { isFinishedSample } from './sessions';
 import { withUtm } from './utm';
 
 /** Query parameter that carries the opaque click id to the landing page. Nothing else is passed. */
@@ -92,13 +93,16 @@ export async function resolveRedirect(req: RedirectRequest, deps: RedirectDeps =
   if (!link) return { kind: 'not_found' };
   if (link.status === 'disabled') return { kind: 'disabled' };
 
-  const classified = classifyRequest({
+  const request = classifyRequest({
     method: req.method,
     header: req.header,
     linkKind: link.kind,
     testFlag: req.testFlag,
     fromStudioSession: req.fromStudioSession,
   });
+  // A finished sample is a fixed record: a visitor's click there counts as a test click.
+  const sampleVisit = request.classification === 'human' && (await isFinishedSample(link.workspaceId, link.workspaceIsDemo).catch(() => false));
+  const classified: Classification = sampleVisit ? { ...request, classification: 'test', reason: 'sample_workspace' } : request;
 
   let clickId: string | null = null;
   try {

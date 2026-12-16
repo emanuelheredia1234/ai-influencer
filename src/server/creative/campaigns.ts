@@ -19,14 +19,58 @@ import { ANGLE_LABEL, creativeCode, type Campaign, type Creative, type Render, t
 const OUTCOMES = ['sales', 'subscriptions', 'leads', 'traffic', 'awareness'] as const;
 const ANGLES = ['product_tour', 'worked_example', 'objection', 'custom'] as const;
 
+const isoDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a date like 2026-12-31.');
+
 const planSchema = z.object({
   priorities: z
     .array(z.object({ title: z.string().trim().min(1).max(200), reason: z.string().trim().max(400), estimatedCostMinor: z.number().int().min(0) }))
     .max(20),
   costCeilingMinor: z.number().int().min(0),
   reason: z.string().trim().max(600),
-  stopDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a date like 2026-12-31.'),
+  stopDate: isoDay,
+  weeks: z
+    .array(
+      z.object({
+        week: z.number().int().min(1).max(12),
+        name: z.string().trim().min(1).max(40),
+        startsOn: isoDay,
+        endsOn: isoDay,
+        productTours: z.number().int().min(0).max(50),
+        workedExamples: z.number().int().min(0).max(50),
+        note: z.string().trim().max(300),
+      }),
+    )
+    .max(12)
+    .optional(),
+  reportingWindowClosesOn: isoDay.optional(),
 });
+
+/**
+ * The four-week pilot of REQUIREMENTS K1: tours and worked examples alternate in the lead, six
+ * of each in total (C1).
+ */
+export const PILOT_WEEKS = [
+  { name: 'Baseline', productTours: 2, workedExamples: 1, note: 'Publish two product tours and one worked example after review.' },
+  { name: 'Compare', productTours: 1, workedExamples: 2, note: 'One tour and two worked examples.' },
+  { name: 'Investigate', productTours: 2, workedExamples: 1, note: 'Two tours and one worked example.' },
+  {
+    name: 'Decide',
+    productTours: 1,
+    workedExamples: 2,
+    note: 'One tour and two worked examples. Close the reporting window after the click period, then refresh for later refunds.',
+  },
+] as const;
+
+/**
+ * Dates of the pilot from `start`: four weeks, the stop date at their end, and the day the
+ * offer's reporting window closes (stop date + the click period, I1).
+ */
+export function pilotSchedule(start: Date, clickWindowDays = 7): Required<Pick<CampaignPlan, 'weeks' | 'reportingWindowClosesOn'>> & { stopDate: string } {
+  const day = (offset: number) => addDays(start, offset).toISOString().slice(0, 10);
+  const weeks = PILOT_WEEKS.map((w, i) => ({ week: i + 1, startsOn: day(i * 7), endsOn: day(i * 7 + 6), ...w }));
+  const stopDays = PILOT_WEEKS.length * 7;
+  return { weeks, stopDate: day(stopDays), reportingWindowClosesOn: day(stopDays + Math.max(0, clickWindowDays)) };
+}
 
 const createCampaignSchema = z.object({
   productId: z.string().min(1).max(64),
@@ -63,8 +107,8 @@ export interface CreativeSummary extends Creative {
  * The default plan of REQUIREMENTS C1: six product tours against six worked examples over four
  * weeks, price and destination stable. Costs at the assumed cost per finished clip.
  */
-export function defaultPlan(clipCostMinor: number, now: Date, currency = 'USD'): CampaignPlan {
-  const stop = addDays(now, 28).toISOString().slice(0, 10);
+export function defaultPlan(clipCostMinor: number, now: Date, currency = 'USD', clickWindowDays = 7): CampaignPlan {
+  const schedule = pilotSchedule(now, clickWindowDays);
   return {
     priorities: [
       {
@@ -80,7 +124,9 @@ export function defaultPlan(clipCostMinor: number, now: Date, currency = 'USD'):
     ],
     costCeilingMinor: 12 * clipCostMinor,
     reason: `Compare two approaches from one product demonstration over four weeks, with price and destination stable. Twelve clips at ${formatMoney(clipCostMinor, currency)} each.`,
-    stopDate: stop,
+    stopDate: schedule.stopDate,
+    weeks: schedule.weeks,
+    reportingWindowClosesOn: schedule.reportingWindowClosesOn,
   };
 }
 
@@ -145,7 +191,7 @@ export async function createCampaign(ctx: Ctx, raw: CreateCampaignInput): Promis
         budgetCapMinor: input.budgetCapMinor ?? null,
         noAds: settings.noAds,
         currency: offer.currency || settings.currency,
-        plan: input.plan ?? defaultPlan(settings.assumedClipCostMinor, now, settings.currency),
+        plan: input.plan ?? defaultPlan(settings.assumedClipCostMinor, now, settings.currency, settings.attributionWindowDays),
         isDemo: ctx.workspace.isDemo,
         createdBy: actorLabel(ctx),
         createdAt: now,

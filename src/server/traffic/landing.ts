@@ -11,8 +11,8 @@ import type { LandingContent } from '@/db/types';
 import { BlockedError, ConflictError, NotFoundError, ValidationError } from '@/lib/errors';
 import { contentHash } from '@/lib/hash';
 import { newId, randomToken, slugify } from '@/lib/ids';
-import { actorLabel, logActivity, requireRole, setDependencies, type Ctx, type DependencyRef } from '@/server/core';
-import { readAssets, readClaims, readOfferVersion, readProduct, type OfferFacts } from './external-reads';
+import { actorLabel, logActivity, requireRole, resolveAttention, setDependencies, upsertAttention, type Ctx, type DependencyRef } from '@/server/core';
+import { readAssets, readClaims, readLiveOffer, readOfferVersion, readProduct, type OfferFacts } from './external-reads';
 
 export type LandingPage = typeof landingPages.$inferSelect;
 export type LandingPageVersion = typeof landingPageVersions.$inferSelect;
@@ -89,12 +89,13 @@ async function checkVersionContent(tx: Tx, ctx: Ctx, productId: string, content:
 async function writeVersion(
   tx: Tx,
   ctx: Ctx,
-  page: Pick<LandingPage, 'id' | 'productId' | 'offerVersionId'>,
+  page: Pick<LandingPage, 'id' | 'productId'>,
+  offerVersionId: string,
   content: LandingContent,
   label: string | undefined,
 ): Promise<LandingPageVersion> {
   const claimIds = await checkVersionContent(tx, ctx, page.productId, content);
-  const hash = contentHash({ offerVersionId: page.offerVersionId, content });
+  const hash = contentHash({ offerVersionId, content });
   for (let attempt = 0; attempt < 5; attempt++) {
     const [{ n } = { n: 0 }] = await tx
       .select({ n: max(landingPageVersions.versionNo) })
@@ -110,6 +111,7 @@ async function writeVersion(
         versionNo,
         label: (label?.trim() || String.fromCharCode(64 + Math.min(versionNo, 26))).slice(0, 24),
         content,
+        offerVersionId,
         claimIds,
         contentHash: hash,
         status: 'draft',
@@ -120,12 +122,12 @@ async function writeVersion(
       .returning();
     if (row) {
       const deps: DependencyRef[] = [
-        { type: 'offer_version', id: page.offerVersionId },
+        { type: 'offer_version', id: offerVersionId },
         ...claimIds.map((id) => ({ type: 'claim' as const, id })),
         ...content.sampleAssetIds.map((id) => ({ type: 'asset' as const, id })),
       ];
       // A page that states the price depends on the price field: a price conflict holds it.
-      if (content.showPrice) deps.push({ type: 'offer_field', id: page.offerVersionId, key: 'price' });
+      if (content.showPrice) deps.push({ type: 'offer_field', id: offerVersionId, key: 'price' });
       await setDependencies(ctx, { dependentType: 'landing_page_version', dependentId: row.id }, deps);
       return row;
     }
@@ -181,7 +183,7 @@ export async function createLandingPage(
       if (!page && wantedSlug) throw new ConflictError(`The address /p/${wantedSlug} is already taken. Choose another.`);
     }
     if (!page) throw new ConflictError('Could not find a free page address. Enter one yourself.');
-    const version = await writeVersion(tx, ctx, page, content, input.label);
+    const version = await writeVersion(tx, ctx, page, offer.id, content, input.label);
     await logActivity(ctx, {
       workflow: 'measurement',
       action: 'landing_page.created',
@@ -216,24 +218,48 @@ async function readVersion(tx: Tx, ctx: Ctx, versionId: string): Promise<Landing
   return version;
 }
 
-/** Save an edit as a new draft version. Editors and owners. */
+/**
+ * The offer a new version sells: the one asked for, else the page's offer, unless that offer
+ * was replaced: then the product's current offer, so the page keeps its slug and links (F2).
+ */
+async function offerForNewVersion(tx: Tx, ctx: Ctx, page: LandingPage, requested: string | undefined): Promise<OfferFacts> {
+  if (requested) {
+    const offer = await readOfferVersion(tx, ctx.workspaceId, requested);
+    if (!offer || offer.productId !== page.productId) throw new NotFoundError('Offer version');
+    if (offer.status === 'superseded') throw new ConflictError('That offer version was replaced by a newer one. Choose the current offer.');
+    return offer;
+  }
+  const current = await readOfferVersion(tx, ctx.workspaceId, page.offerVersionId);
+  if (current && current.status !== 'superseded') return current;
+  const live = await readLiveOffer(tx, ctx.workspaceId, page.productId);
+  if (live) return live;
+  if (!current) throw new NotFoundError('Offer version');
+  return current;
+}
+
+/**
+ * Save an edit as a new draft version. Editors and owners. It sells the page's offer, or the
+ * product's current offer once the page's offer was replaced (or `offerVersionId` if given).
+ */
 export async function addLandingPageVersion(
   ctx: Ctx,
   landingPageId: string,
-  input: { content: LandingContent; label?: string },
+  input: { content: LandingContent; label?: string; offerVersionId?: string },
 ): Promise<LandingPageVersion> {
   requireRole(ctx, 'editor');
   const content = parseContent(input.content);
   return ctx.db(async (tx) => {
     const page = await lockPage(tx, ctx, landingPageId);
     if (page.status === 'archived') throw new ConflictError('This page is archived.');
-    const version = await writeVersion(tx, ctx, page, content, input.label);
+    const offer = await offerForNewVersion(tx, ctx, page, input.offerVersionId);
+    const version = await writeVersion(tx, ctx, page, offer.id, content, input.label);
     await logActivity(ctx, {
       workflow: 'measurement',
       action: 'landing_page.version_added',
       subjectType: 'landing_page_version',
       subjectId: version.id,
-      summary: `Saved draft version ${version.label} of /p/${page.slug}.`,
+      summary: `Saved draft version ${version.label} of /p/${page.slug}${offer.id === page.offerVersionId ? '' : ` for offer version ${offer.versionNo}`}.`,
+      detail: { offerVersionId: offer.id },
       productId: page.productId,
     });
     return version;
@@ -301,13 +327,14 @@ export async function publishLandingPageVersion(ctx: Ctx, versionId: string, opt
     }
     if (page.currentVersionId === version.id && page.status === 'published') return page;
 
-    const offer = await readOfferVersion(tx, ctx.workspaceId, page.offerVersionId);
+    const offerVersionId = version.offerVersionId ?? page.offerVersionId;
+    const offer = await readOfferVersion(tx, ctx.workspaceId, offerVersionId);
     if (!offer) throw new NotFoundError('Offer version');
     if (offer.status === 'on_hold') throw new BlockedError('held', 'The offer of this page is on hold. Resolve the hold before publishing.');
     if (offer.status !== 'approved') {
       throw new ConflictError(
         offer.status === 'superseded'
-          ? 'The offer of this page was replaced by a newer version. Create a page for the current offer.'
+          ? 'This version is for an offer that was replaced by a newer version. Save a new version of the page: it uses the current offer.'
           : 'The offer of this page is not approved yet. Approve the offer before publishing the page.',
       );
     }
@@ -322,6 +349,8 @@ export async function publishLandingPageVersion(ctx: Ctx, versionId: string, opt
     const [after] = await tx
       .update(landingPages)
       .set({
+        // The page sells the offer of the version it serves.
+        offerVersionId: offer.id,
         currentVersionId: version.id,
         previousVersionId: page.currentVersionId && page.currentVersionId !== version.id ? page.currentVersionId : page.previousVersionId,
         status: 'published',
@@ -335,9 +364,10 @@ export async function publishLandingPageVersion(ctx: Ctx, versionId: string, opt
       subjectType: 'landing_page',
       subjectId: page.id,
       summary: `Published version ${version.label} of /p/${page.slug}.${opts.reason ? ` ${opts.reason}` : ''}`,
-      detail: { versionId: version.id, previousVersionId: page.currentVersionId },
+      detail: { versionId: version.id, previousVersionId: page.currentVersionId, offerVersionId: offer.id },
       productId: page.productId,
     });
+    await resolveAttention(ctx, offerReplacedKey(page.id));
     return after!;
   });
 }
@@ -355,6 +385,10 @@ export async function rollbackLandingPage(ctx: Ctx, landingPageId: string, opts:
     const previous = await readVersion(tx, ctx, page.previousVersionId);
     if (previous.status === 'on_hold') throw new BlockedError('held', 'The earlier version is on hold, so it cannot be restored.');
     if (previous.status === 'retired') throw new ConflictError('The earlier version was retired.');
+    const previousOffer = await readOfferVersion(tx, ctx.workspaceId, previous.offerVersionId ?? page.offerVersionId);
+    if (previousOffer?.status === 'superseded') {
+      throw new ConflictError('The earlier version is for an offer that was replaced, so it could not sell. Publish a version for the current offer instead.');
+    }
 
     const running = await tx
       .update(experiments)
@@ -364,7 +398,7 @@ export async function rollbackLandingPage(ctx: Ctx, landingPageId: string, opts:
 
     const [after] = await tx
       .update(landingPages)
-      .set({ currentVersionId: previous.id, previousVersionId: page.currentVersionId, updatedAt: ctx.now() })
+      .set({ offerVersionId: previousOffer?.id ?? page.offerVersionId, currentVersionId: previous.id, previousVersionId: page.currentVersionId, updatedAt: ctx.now() })
       .where(and(eq(landingPages.id, page.id), eq(landingPages.workspaceId, ctx.workspaceId)))
       .returning();
     await logActivity(ctx, {
@@ -377,6 +411,47 @@ export async function rollbackLandingPage(ctx: Ctx, landingPageId: string, opts:
       productId: page.productId,
     });
     return after!;
+  });
+}
+
+/** Dedupe key of the queue item that says a published page is on a replaced offer. */
+export function offerReplacedKey(landingPageId: string): string {
+  return `landing_offer_replaced:${landingPageId}`;
+}
+
+/**
+ * The offer a published page sells was replaced: the page cannot take orders until a version for
+ * the current offer is published. Tell the owner, once per page (resolved by that publish).
+ */
+export async function flagPagesOnReplacedOffer(ctx: Ctx, event: { productId: string; offerVersionId: string; versionNo: number }): Promise<number> {
+  return ctx.db(async (tx) => {
+    const pages = await tx
+      .select({ id: landingPages.id, slug: landingPages.slug })
+      .from(landingPages)
+      .where(
+        and(
+          eq(landingPages.workspaceId, ctx.workspaceId),
+          eq(landingPages.offerVersionId, event.offerVersionId),
+          inArray(landingPages.status, ['published', 'on_hold']),
+        ),
+      );
+    for (const page of pages) {
+      await upsertAttention(ctx, {
+        kind: 'held',
+        code: 'landing_offer_replaced',
+        title: `/p/${page.slug} sells a replaced offer`,
+        body:
+          `Offer version ${event.versionNo} of this page was replaced, so the page shows no price and takes no orders. ` +
+          'Once the current offer is approved, save a new version of the page (it uses the current offer) and publish it. The address and its links stay the same.',
+        actionLabel: 'Open page',
+        actionHref: `/app/pages/${page.id}`,
+        dedupeKey: offerReplacedKey(page.id),
+        subjectType: 'landing_page',
+        subjectId: page.id,
+        productId: event.productId,
+      });
+    }
+    return pages.length;
   });
 }
 

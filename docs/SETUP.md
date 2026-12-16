@@ -13,7 +13,7 @@ npm run dev            # http://localhost:3000
 ```
 
 With no `DATABASE_URL`, the app starts an embedded PostgreSQL (PGlite) in `.data/pglite`,
-generates a development `APP_SECRET` into `.data/app-secret`, stores files in `.data/storage`
+generates an `APP_SECRET` and keeps it in the database (unless one is set), stores files in `.data/storage`
 (`STORAGE_DRIVER=fs`), migrates the database on first use, seeds the two sample workspaces and
 starts the job worker inside the web process. Delete `.data/` to start over.
 
@@ -118,10 +118,12 @@ npm run test:e2e -- shell        # specs whose file name contains "shell"
 
 The harness starts `next dev` on a free port with a throwaway database and storage folder under
 the system temp directory, runs the specs and stops the server. It never contacts a real
-service. It starts the server with `SEED_DEMO=false`, so `tests/e2e/demo.e2e.ts` (the sample
-workspaces at 360 px, including a mock purchase and its download) needs a server with the demo
-seeded and must run alone, because it registers the first account:
-`E2E_SEED_DEMO=1 npm run test:e2e -- demo` (the harness has to pass `SEED_DEMO=true` for that
-switch). In any other run the spec fails at once and says why, rather than passing without
-checking anything.
+service. Every spec gets a server and database of its own, because each one registers the
+first account of a fresh database: `tests/e2e/demo.e2e.ts` (the sample workspaces at 360 px,
+including a mock purchase and its download) against a server started with `SEED_DEMO=true`,
+every other spec against one started with `SEED_DEMO=false`. `E2E_SEED_DEMO=0` skips the demo
+spec. `tests/e2e/owner-journey.e2e.ts` walks the owner's whole journey at 360 px in a fresh
+workspace with simulators (PDF upload to a paid, attributed test order); it waits on background
+jobs, so it asks for up to 15 minutes. `E2E_SERVER=start` runs the specs against `next start`
+after `npm run build`.
 Playwright's Chromium must already be installed on the machine.

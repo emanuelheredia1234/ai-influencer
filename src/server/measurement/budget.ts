@@ -101,7 +101,7 @@ function lineOf(ledger: MonthlyLedger, currency: string, kind: string): { minor:
 /** The budget page of a month (default: the current month). */
 export async function budgetView(ctx: Ctx, period?: string | null): Promise<BudgetView> {
   requireRole(ctx, 'viewer');
-  const month = resolvePeriod(ctx, period);
+  const month = await resolvePeriod(ctx, period);
   const settings = ctx.workspace.settings;
   const budget = await getBudgetSummary(ctx, month);
   const reservations = budget ? (await listReservations(ctx, month)).map(reservationView) : [];

@@ -1,7 +1,7 @@
 import type { Ctx } from '@/server/core';
-import { describeLocator, listSegments, type ProductRecord } from '@/server/evidence';
+import { describeLocator, listDeliverableFiles, listSegments, type ProductRecord } from '@/server/evidence';
 import { ActionForm, Callout, Card, Chip, ConfirmButton, EmptyState, Select, StatusChip, SubmitButton, TextArea, TextField, Timestamp } from '@/ui';
-import { addTextSourceAction, addUrlSourceAction, refreshSourcesAction } from './actions';
+import { addTextSourceAction, addUrlSourceAction, refreshSourcesAction, setDeliverableAction } from './actions';
 import { UploadSource } from './upload-source';
 
 const ROLE_LABEL = { file: 'Product file', checkout: 'Checkout', page: 'Product page', supporting: 'Customer or study evidence' } as const;
@@ -15,6 +15,9 @@ export async function SourcesTab({ ctx, record }: { ctx: Ctx; record: ProductRec
     await Promise.all(record.sources.map(async (s) => [s.source.id, s.current ? await listSegments(ctx, (s.source.status === 'failed' && s.reviewed ? s.reviewed : s.current).id) : []] as const)),
   );
   const hasUrl = record.sources.some((s) => s.source.kind === 'url');
+  const isOwner = ctx.actor.role === 'owner';
+  const files = await listDeliverableFiles(ctx, productId);
+  const deliverable = files.find((f) => f.assetId === record.product.deliverableAssetId) ?? null;
 
   return (
     <div className="space-y-4">
@@ -100,6 +103,35 @@ export async function SourcesTab({ ctx, record }: { ctx: Ctx; record: ProductRec
           </Card>
         );
       })}
+
+      <Card title="File buyers receive" eyebrow="Delivery">
+        <div className="space-y-3">
+          <p className="text-sm text-slate" data-deliverable>
+            {deliverable
+              ? `Buyers download "${deliverable.label || 'untitled file'}" after paying. It stays private: only a buyer's download link opens it.`
+              : record.product.deliverableAssetId
+                ? 'The file buyers receive is set, but it is no longer among this product’s files. Choose one below.'
+                : 'No file chosen yet. A paid order has nothing to deliver until you choose one.'}
+          </p>
+          {isOwner && files.length > 0 ? (
+            <ActionForm action={setDeliverableAction} successMessage="File for buyers saved." aria-label="Choose the file buyers receive">
+              <input type="hidden" name="productId" value={productId} />
+              <Select
+                name="assetId"
+                label="File"
+                defaultValue={deliverable?.assetId ?? files[0]!.assetId}
+                options={files.map((f) => ({ value: f.assetId, label: f.label || 'Untitled file' }))}
+              />
+              <div>
+                <SubmitButton variant="secondary" icon="file" pendingLabel="Saving…">
+                  Use this file
+                </SubmitButton>
+              </div>
+            </ActionForm>
+          ) : null}
+          {isOwner && files.length === 0 ? <p className="text-sm text-slate">Upload the product file below first.</p> : null}
+        </div>
+      </Card>
 
       {canEdit ? (
         <div className="grid gap-4 lg:grid-cols-2">

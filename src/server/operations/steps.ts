@@ -298,7 +298,16 @@ export async function planStep(sc: StepContext): Promise<StepOutcome> {
 
 function campaignPlanOf(run: PreviewRunRow) {
   const plan = run.plan as unknown as PreviewPlan | null;
-  return plan ? { priorities: plan.priorities, costCeilingMinor: plan.costCeilingMinor, reason: plan.reason, stopDate: plan.stopDate } : null;
+  return plan
+    ? {
+        priorities: plan.priorities,
+        costCeilingMinor: plan.costCeilingMinor,
+        reason: plan.reason,
+        stopDate: plan.stopDate,
+        ...(plan.weeks ? { weeks: plan.weeks } : {}),
+        ...(plan.reportingWindowClosesOn ? { reportingWindowClosesOn: plan.reportingWindowClosesOn } : {}),
+      }
+    : null;
 }
 
 /** The presenter a delivery of this step already recorded on the run, if any (read under the caller's lock when there is one). */

@@ -29,7 +29,7 @@ import { attributeOrder, makeSessionRef } from '@/server/traffic';
 import { readProduct } from './external-reads';
 import { scheduleFeedWatch } from './feed-watch';
 import { postLedger } from './ledger-post';
-import { assertOutsideScope, countsAsRevenue, providerForOrder, safeErrorText, type Order, type OrderStatus } from './shared';
+import { assertOutsideScope, countsAsRevenue, providerForOrder, safeErrorText, withholdsTestDelivery, type Order, type OrderStatus } from './shared';
 
 export const DOWNLOAD_PURPOSE = 'commerce.download';
 
@@ -458,6 +458,21 @@ async function flagProviderIdConflict(ctx: Ctx, order: Order, kind: 'refund' | '
 /** One entitlement per order and offer version, one initial delivery, one delivery job. */
 async function fulfil(tx: Tx, ctx: Ctx, order: Order, becamePaid: boolean): Promise<void> {
   const now = ctx.now();
+  if (withholdsTestDelivery(order, ctx.workspace)) {
+    // A test card moved no money: no access, no download link, no delivery email.
+    if (becamePaid) {
+      await logActivity(ctx, {
+        workflow: 'commerce',
+        action: 'delivery.withheld_test_payment',
+        summary: `Order ${order.number} was paid in Stripe test mode by someone who is not a member of this studio: the file was not delivered.`,
+        subjectType: 'order',
+        subjectId: order.id,
+        orderId: order.id,
+        productId: order.productId,
+      });
+    }
+    return;
+  }
   const product = await readProduct(tx, ctx.workspaceId, order.productId);
   const [created] = await tx
     .insert(entitlements)

@@ -5,20 +5,7 @@
  */
 import { and, eq, gt, or } from 'drizzle-orm';
 import { withSystem } from '@/db/client';
-import { assets, jobs } from '@/db/schema';
-import type { Ctx } from '@/server/core';
-
-/** evidence: the private asset holding the uploaded file of a source version. */
-export async function readSourceFileAsset(ctx: Ctx, sourceVersionId: string): Promise<string | null> {
-  const [row] = await ctx.db((tx) =>
-    tx
-      .select({ id: assets.id })
-      .from(assets)
-      .where(and(eq(assets.workspaceId, ctx.workspaceId), eq(assets.sourceVersionId, sourceVersionId), eq(assets.kind, 'source_file')))
-      .limit(1),
-  );
-  return row?.id ?? null;
-}
+import { jobs } from '@/db/schema';
 
 /**
  * core (job queue): jobs of a sample workspace that a worker on the real clock started while

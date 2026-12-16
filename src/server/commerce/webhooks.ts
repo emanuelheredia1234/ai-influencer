@@ -72,6 +72,9 @@ async function verifyStripe(
   return { event, signer };
 }
 
+/** The largest payment event body accepted (routes stop reading the stream past it). */
+export const MAX_PAYMENT_EVENT_BYTES = 512 * 1024;
+
 /**
  * Verify, persist and queue one provider event. Throws `PaymentWebhookError` when the event
  * cannot be trusted (answer 400). Must be called outside any database scope.
@@ -83,7 +86,7 @@ export async function ingestPaymentEvent(
   opts: IngestOptions = {},
 ): Promise<IngestResult> {
   assertOutsideScope('ingestPaymentEvent');
-  if (rawBody.length > 512 * 1024) throw new PaymentWebhookError('malformed', 'The event body is too large.');
+  if (rawBody.length > MAX_PAYMENT_EVENT_BYTES) throw new PaymentWebhookError('malformed', 'The event body is too large.');
   // 1. Signature first, on the exact raw body.
   const verified = provider === 'mock' ? { event: verifyMockPaymentEvent(rawBody, headers), signer: null } : await verifyStripe(rawBody, headers, opts);
   const event = verified.event;

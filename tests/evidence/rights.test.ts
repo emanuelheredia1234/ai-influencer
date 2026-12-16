@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { withSystem } from '@/db/client';
-import { assets } from '@/db/schema';
+import { accessLog, assets } from '@/db/schema';
 import { BlockedError, ForbiddenError } from '@/lib/errors';
 import { activeHolds, createAsset, readPublicAsset, setDependencies } from '@/server/core';
 import {
@@ -104,5 +104,22 @@ describe('evidence: rights (P3, E6, I2, L6)', () => {
     expect(await hasActiveGrant(ctx, { kind: 'music', subjectId: 'ast_music' })).toBe(true);
     clock.advance(2000);
     expect(await hasActiveGrant(ctx, { kind: 'music', subjectId: 'ast_music' })).toBe(false);
+  });
+
+  it('a sample page whose grant has passed its expiry is not served, even before the sweep withdraws it', async () => {
+    const { ctx, clock, drain } = await setupEvidence();
+    const { product } = await importPlanner(ctx, drain);
+    const { samples } = await grantRights(ctx, { kind: 'sample_pages', productId: product.id, pages: [4], ...OWNER_GRANT, expiresAt: new Date(clock.now().getTime() + 60_000) });
+    const sample = samples[0]!;
+    expect((await readPublicAsset(sample.id, { now: clock.now() }))?.asset.id).toBe(sample.id);
+
+    clock.advance(120_000);
+    // Nothing has withdrawn it yet: the asset row still says public, but the expired grant wins.
+    const [row] = await withSystem((tx) => tx.select().from(assets).where(eq(assets.id, sample.id)));
+    expect(row!.publicOk).toBe(true);
+    expect(await readPublicAsset(sample.id, { now: clock.now() })).toBeNull();
+    // The refusal is logged like any other public denial.
+    const denied = await withSystem((tx) => tx.select().from(accessLog).where(eq(accessLog.resourceId, sample.id)));
+    expect(denied.map((r) => [r.decision, r.reason])).toEqual([['deny', 'rights_lapsed']]);
   });
 });

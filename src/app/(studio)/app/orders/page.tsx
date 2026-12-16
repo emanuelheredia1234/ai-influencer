@@ -1,8 +1,9 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { getPageCtx } from '@/app/(studio)/app/_lib/ctx';
-import { formatPeriod, periodOf } from '@/lib/time';
+import { formatPeriod } from '@/lib/time';
 import { listOrders, orderFeedHealth, salesSummary, type OrderFilters, type OrderListRow } from '@/server/commerce';
+import { currentPeriod } from '@/server/measurement';
 import {
   Callout,
   Card,
@@ -45,7 +46,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   const view = VIEWS.find((v) => v.key === first(params.view)) ?? VIEWS[0]!;
   const offset = Math.min(Math.max(0, Number.parseInt(first(params.offset) ?? '0', 10) || 0), 100_000);
   const q = first(params.q)?.trim().slice(0, 40) || undefined;
-  const period = periodOf(ctx.now(), tz);
+  const period = await currentPeriod(ctx);
 
   const [orders, summary, feed] = await Promise.all([
     listOrders(ctx, { ...view.filters, q, limit: PAGE_SIZE, offset }),

@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
 type Consent = 'granted' | 'declined' | 'unset';
 type EventType = 'page_view' | 'exposure' | 'scroll_25' | 'scroll_50' | 'scroll_75' | 'scroll_100' | 'sample_click' | 'cta_click' | 'page_error';
@@ -9,9 +9,11 @@ interface RuntimeValue {
   sessionRef: string | null;
   consent: Consent;
   track: (type: EventType, meta?: Record<string, string>) => void;
+  /** The session reference once the handshake answers, or null after `ms` (checkout never waits longer). */
+  waitForSession: (ms: number) => Promise<string | null>;
 }
 
-const RuntimeContext = createContext<RuntimeValue>({ sessionRef: null, consent: 'unset', track: () => undefined });
+const RuntimeContext = createContext<RuntimeValue>({ sessionRef: null, consent: 'unset', track: () => undefined, waitForSession: async () => null });
 
 function eventId(): string {
   const bytes = new Uint8Array(12);
@@ -42,6 +44,7 @@ export function LandingRuntime({ slug, versionId, clickRef, consentMode, initial
   const queue = useRef<{ type: EventType; clientEventId: string; meta?: Record<string, string> }[]>([]);
   const sent = useRef(new Set<string>());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const handshake = useRef<Promise<string | null> | null>(null);
 
   const flush = useCallback(() => {
     if (!sessionRef || queue.current.length === 0) return;
@@ -73,14 +76,17 @@ export function LandingRuntime({ slug, versionId, clickRef, consentMode, initial
   useEffect(() => {
     let cancelled = false;
     const body = JSON.stringify({ kind: 'session', slug, versionId, clickRef, consent });
-    fetch('/api/t', { method: 'POST', body, headers: { 'Content-Type': 'application/json' } })
+    handshake.current = fetch('/api/t', { method: 'POST', body, headers: { 'Content-Type': 'application/json' } })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { sessionRef?: string; permitted?: boolean } | null) => {
-        if (cancelled || !data?.sessionRef) return;
-        setSessionRef(data.sessionRef);
-        setPermitted(Boolean(data.permitted));
+        if (!data?.sessionRef) return null;
+        if (!cancelled) {
+          setSessionRef(data.sessionRef);
+          setPermitted(Boolean(data.permitted));
+        }
+        return data.sessionRef;
       })
-      .catch(() => undefined);
+      .catch(() => null);
     // The click id has done its job: keep it out of copied or shared addresses.
     if (clickRef && window.location.search.includes('c=')) {
       const url = new URL(window.location.href);
@@ -131,7 +137,12 @@ export function LandingRuntime({ slug, versionId, clickRef, consentMode, initial
     };
   }, [permitted, sessionRef, track, flush]);
 
-  const value = useMemo(() => ({ sessionRef, consent, track }), [sessionRef, consent, track]);
+  const waitForSession = useCallback(
+    (ms: number) =>
+      Promise.race([handshake.current ?? Promise.resolve(null), new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))]),
+    [],
+  );
+  const value = useMemo(() => ({ sessionRef, consent, track, waitForSession }), [sessionRef, consent, track, waitForSession]);
   return (
     <RuntimeContext.Provider value={value}>
       {children}
@@ -185,9 +196,24 @@ function ConsentNotice({ mode, consent, onChange }: { mode: 'opt_in' | 'opt_out'
  * resolves product, price and currency.
  */
 export function CheckoutButton({ versionId, label }: { versionId: string; label: string }) {
-  const { sessionRef } = useContext(RuntimeContext);
+  const { sessionRef, waitForSession } = useContext(RuntimeContext);
+  // A tap that comes before the session handshake answered waits for it briefly, so the order
+  // keeps the link it came from; checkout itself never depends on it.
+  const waiting = useRef(false);
+  const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    if (sessionRef) return;
+    event.preventDefault();
+    if (waiting.current) return;
+    waiting.current = true;
+    const form = event.currentTarget;
+    const ref = await waitForSession(2_500);
+    const field = form.elements.namedItem('sessionRef');
+    if (field instanceof HTMLInputElement) field.value = ref ?? '';
+    waiting.current = false;
+    form.submit();
+  };
   return (
-    <form method="post" action="/api/checkout">
+    <form method="post" action="/api/checkout" onSubmit={onSubmit}>
       <input type="hidden" name="landingPageVersionId" value={versionId} />
       <input type="hidden" name="sessionRef" value={sessionRef ?? ''} />
       <button

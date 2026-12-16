@@ -128,7 +128,7 @@ export function placePosting(
 
 export async function portfolio(ctx: Ctx, input: { period?: string | null } = {}): Promise<PortfolioView> {
   requireRole(ctx, 'viewer');
-  const period = resolvePeriod(ctx, input.period);
+  const period = await resolvePeriod(ctx, input.period);
   const month = await loadMonth(ctx, period);
   const products = await listProducts(ctx, { includeArchived: true });
   const productIds = new Set(products.map((p) => p.product.id));

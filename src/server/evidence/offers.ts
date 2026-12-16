@@ -12,7 +12,7 @@ import { contentHash } from '@/lib/hash';
 import { newId } from '@/lib/ids';
 import { assertNotHeld, actorLabel, logActivity, releaseHolds, requireRole, type Ctx } from '@/server/core';
 import { generateJson } from '@/server/providers/llm';
-import { changedFields, propagateOfferChange, type OfferChange } from './changes';
+import { changedFields, notifyOfferSuperseded, propagateOfferChange, type OfferChange } from './changes';
 import { proposeClaims } from './claims';
 import { comparePrices } from './conflicts';
 import {
@@ -213,6 +213,7 @@ async function retireOffer(ctx: Ctx, offer: OfferVersion, note: string): Promise
       productId: offer.productId,
       summary: `Offer version ${offer.versionNo} superseded. ${note}`,
     });
+    await notifyOfferSuperseded(ctx, { productId: offer.productId, offerVersionId: offer.id, versionNo: offer.versionNo, note });
   });
 }
 

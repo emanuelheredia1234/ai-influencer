@@ -1,15 +1,15 @@
 import { hostname } from 'node:os';
-import { and, asc, desc, eq, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, lt, lte, not, or, sql } from 'drizzle-orm';
 import { afterCommit, currentScope, withSystem, withWorkspace, type Tx } from '@/db/client';
 import { activityLog, attentionItems, jobs, workspaces } from '@/db/schema';
 import type { JobCategory, WorkflowName } from '@/db/types';
 import { NotFoundError, ValidationError, errorMessage } from '@/lib/errors';
 import { newId, randomToken } from '@/lib/ids';
 import { HOUR, MINUTE } from '@/lib/time';
-import { activityValues, logActivity } from './activity';
+import { DEMO_SEEDED_ACTION, DEMO_SEEDING_ACTION, activityValues, logActivity } from './activity';
 import { resolveAttention, upsertAttentionIn } from './attention';
 import { releaseCostsOfUnstartedJobs } from './budget';
-import { buildCtx, requireRole, type Ctx, type WorkspaceRow } from './context';
+import { buildCtx, requireRole, systemCtx, type Ctx, type WorkspaceRow } from './context';
 
 export type Job = typeof jobs.$inferSelect;
 export type JobStatus = Job['status'];
@@ -28,6 +28,8 @@ export const JOB_TYPES = {
   'publication.poll': { category: 'marketing', workflow: 'distribution' },
   'publication.reconcile': { category: 'marketing', workflow: 'distribution' },
   'metrics.import': { category: 'marketing', workflow: 'distribution' },
+  // Essential on purpose: it is what cancels a scheduled post when marketing is paused (W3).
+  'publication.guard': { category: 'essential', workflow: 'distribution' },
   'experiment.evaluate': { category: 'marketing', workflow: 'measurement' },
   'review.weekly': { category: 'marketing', workflow: 'measurement' },
   'payment.process_event': { category: 'essential', workflow: 'commerce' },
@@ -89,8 +91,18 @@ interface WorkerState {
 
 interface QueueGlobals {
   handlers: Map<string, Registered>;
+  endedHooks?: Map<string, JobEndedHook>;
   worker: WorkerState | null;
 }
+
+/**
+ * Told when a job of its type ends as `failed` or `cancelled` without its handler finishing the
+ * work: cancelled before it started (a person, or a pause), its worker died (lease reclaimed),
+ * or its attempts ran out. Runs after the queue's change has committed, in a system context of
+ * the job's workspace. It must be idempotent: it may also run after a handler that already
+ * cleaned up returned `failed`.
+ */
+export type JobEndedHook = (ctx: Ctx, job: Job) => Promise<void>;
 
 // On globalThis so a Next dev reload re-registers into the same registry and never starts a
 // second worker loop.
@@ -111,6 +123,26 @@ export function registerJobHandler(type: KnownJobType | (string & {}), handler: 
 /** Handler for jobs without a workspace (retention sweep, unmatched provider events). */
 export function registerSystemJobHandler(type: KnownJobType | (string & {}), handler: SystemJobHandler): void {
   queue().handlers.set(type, { scope: 'system', handler });
+}
+
+/** Register the domain's clean-up for jobs of `type` that end without finishing (see JobEndedHook). */
+export function registerJobEndedHook(type: KnownJobType | (string & {}), hook: JobEndedHook): void {
+  (queue().endedHooks ??= new Map()).set(type, hook);
+}
+
+/** Schedule the ended-hook of a job that just became failed or cancelled, for after commit. */
+async function notifyEnded(job: Job, now: Date): Promise<void> {
+  if (!job.workspaceId || (job.status !== 'failed' && job.status !== 'cancelled')) return;
+  const hook = queue().endedHooks?.get(job.type);
+  if (!hook) return;
+  const workspaceId = job.workspaceId;
+  await afterCommit(async () => {
+    try {
+      await hook(await systemCtx(workspaceId, { now: () => now }), job);
+    } catch (error) {
+      console.error(`[jobs] clean-up after ${job.type} (${job.id}) ended failed:`, errorMessage(error));
+    }
+  });
 }
 
 export function registeredJobTypes(): string[] {
@@ -265,6 +297,19 @@ function leaseEnd(rt: Runtime) {
   return sql<Date>`clock_timestamp() + ${rt.leaseMs}::float8 * interval '1 millisecond'`;
 }
 
+/**
+ * A run not limited to one workspace (`npm run worker`, the web process's worker) passes over
+ * the jobs of a sample workspace whose seed has started and not finished: they are dated in
+ * the sample's past and must run on the seed's own clock, by the seed's own drain (scoped to
+ * that workspace).
+ */
+function notAnUnfinishedSample(rt: Runtime) {
+  if (rt.workspaceId) return [];
+  const marked = (action: string) =>
+    sql`exists (select 1 from ${activityLog} where ${activityLog.workspaceId} = ${jobs.workspaceId} and ${activityLog.action} = ${action})`;
+  return [or(isNull(workspaces.id), not(workspaces.isDemo), not(marked(DEMO_SEEDING_ACTION)), marked(DEMO_SEEDED_ACTION))!];
+}
+
 /** The types and workspace this run is limited to; it neither claims nor reclaims anything else. */
 function inScopeOf(rt: Runtime, types: string[] | undefined) {
   return [...(types ? [inArray(jobs.type, types)] : []), ...(rt.workspaceId ? [eq(jobs.workspaceId, rt.workspaceId)] : [])];
@@ -338,6 +383,7 @@ async function claimNext(rt: Runtime): Promise<Claimed | null> {
           eq(jobs.status, 'queued'),
           lte(jobs.runAt, now),
           or(eq(jobs.category, 'essential'), isNull(workspaces.pausedAt)),
+          ...notAnUnfinishedSample(rt),
           ...inScopeOf(rt, types),
         ),
       )
@@ -402,6 +448,7 @@ async function closeJob(tx: Tx, job: Job, now: Date, patch: Partial<typeof jobs.
   if (job.workspaceId && endedUnstarted(next)) {
     await releaseCostsOfUnstartedJobs(tx, queueActor(job, now), [next], 'The job ended before it started.');
   }
+  if (job.status !== next.status) await notifyEnded(next, now);
   return next;
 }
 
@@ -827,6 +874,7 @@ export async function cancelJob(
     const outcome: CancelOutcome = changed.status === 'cancelled' ? 'cancelled' : 'cancel_requested';
     // Its handler will never run, so nothing else gives back what was reserved for it.
     if (endedUnstarted(changed)) await releaseCostsOfUnstartedJobs(tx, ctx, [changed], `Job cancelled: ${reason}`);
+    await notifyEnded(changed, now);
     await logActivity(ctx, {
       workflow: changed.workflow,
       action: outcome === 'cancelled' ? 'job.cancelled' : 'job.cancel_requested',
@@ -863,16 +911,12 @@ export async function cancelMarketingJobs(ctx: Ctx, reason: string): Promise<{ c
       .where(
         and(eq(jobs.workspaceId, ctx.workspaceId), eq(jobs.category, 'marketing'), inArray(jobs.status, ['queued', 'running'])),
       )
-      .returning({
-        id: jobs.id,
-        status: jobs.status,
-        startedAt: jobs.startedAt,
-        costReservationId: jobs.costReservationId,
-      });
+      .returning();
 
     const cancelled = changed.filter((j) => j.status === 'cancelled').length;
     const cancelRequested = changed.length - cancelled;
     await releaseCostsOfUnstartedJobs(tx, ctx, changed.filter(endedUnstarted), `Job cancelled: ${reason}`);
+    for (const job of changed) await notifyEnded(job, now);
     if (changed.length > 0) {
       await logActivity(ctx, {
         workflow: 'coordinator',

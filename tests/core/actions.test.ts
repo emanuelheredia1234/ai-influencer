@@ -232,11 +232,11 @@ describe('env', () => {
   });
 
   it('resolves the public URL from APP_URL, then Replit, then localhost', () => {
-    expect(appUrl()).toBe('http://localhost:5000');
-    process.env.PORT = '3000';
     expect(appUrl()).toBe('http://localhost:3000');
+    process.env.PORT = '3100';
+    expect(appUrl()).toBe('http://localhost:3100');
     process.env.PORT = 'not-a-port';
-    expect(appUrl()).toBe('http://localhost:5000');
+    expect(appUrl()).toBe('http://localhost:3000');
 
     // The Replit workspace preview.
     process.env.REPLIT_DEV_DOMAIN = 'abc-00-xyz.spock.replit.dev';
@@ -282,7 +282,7 @@ describe('env', () => {
     expect(env.storageDriver).toBeUndefined();
     expect(env.storageDir).toBe('.data/storage');
     expect(env.ffmpegPath).toBe('ffmpeg');
-    expect(env.port).toBe(5000);
+    expect(env.port).toBe(3000);
     expect(env.emailProvider).toBeUndefined();
     process.env.EMAIL_PROVIDER = 'Resend';
     expect(env.emailProvider).toBe('resend');

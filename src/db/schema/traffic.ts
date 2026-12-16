@@ -1,5 +1,5 @@
 import { boolean, index, integer, jsonb, pgTable, real, text, uniqueIndex } from 'drizzle-orm/pg-core';
-import type { ConsentState, EvidenceLabel, ExperimentResult, LandingContent, UtmFields } from '../types';
+import type { ConsentMode, ConsentState, EvidenceLabel, ExperimentResult, LandingContent, UtmFields } from '../types';
 import { createdAt, pk, ts, updatedAt, workspaceId } from './core';
 
 /* ───────────── traffic and tests ───────────── */
@@ -41,6 +41,11 @@ export const landingPageVersions = pgTable(
     /** Human label, e.g. "A" or "B". */
     label: text('label').notNull(),
     content: jsonb('content').$type<LandingContent>().notNull(),
+    /**
+     * The offer version this page version sells. Publishing a version moves the page to its
+     * offer, so a page keeps its slug and links when its offer is replaced. Null: the page's offer.
+     */
+    offerVersionId: text('offer_version_id'),
     claimIds: jsonb('claim_ids').$type<string[]>().notNull().default([]),
     contentHash: text('content_hash').notNull(),
     status: text('status')
@@ -131,6 +136,12 @@ export const visitorSessions = pgTable(
     experimentId: text('experiment_id'),
     variantVersionId: text('variant_version_id'),
     consent: text('consent').$type<ConsentState>().notNull().default('unset'),
+    /**
+     * The workspace's consent mode when the visitor's answer was recorded. Whether measurement
+     * was permitted is judged by this, not by today's setting. Null on rows from before it was
+     * stored (the workspace's current mode applies then).
+     */
+    consentMode: text('consent_mode').$type<ConsentMode>(),
     device: text('device').$type<'mobile' | 'tablet' | 'desktop' | 'unknown'>().notNull().default('unknown'),
     isTest: boolean('is_test').notNull().default(false),
     startedAt: ts('started_at').notNull().defaultNow(),

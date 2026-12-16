@@ -1,12 +1,14 @@
 /**
  * Read-only lookups of other domains' tables.
  *
- * The domains that own these tables (evidence, creative, distribution, commerce) are built in
- * parallel and do not export these reads yet. Every query here is a SELECT inside the caller's
- * workspace transaction, filtered by workspace id. Nothing in this file writes. When the owning
- * domain exports an equivalent function, replace the read here with a call to it.
+ * They stay here on purpose: creative, distribution and commerce import traffic (links,
+ * attribution, sessions), so traffic importing them back would make an import cycle; the reads
+ * run on the caller's transaction (`tx`), including the public page and checkout scopes where
+ * the owners' exports (which require a workspace member) refuse; and several are batch lookups
+ * of a few columns no export offers. Every query here is a SELECT inside the caller's
+ * workspace transaction, filtered by workspace id. Nothing in this file writes.
  */
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, ne, sql } from 'drizzle-orm';
 import type { Tx } from '@/db/client';
 import { assets, campaigns, claims, creatives, offerVersions, orders, presenterVersions, products, publications } from '@/db/schema';
 
@@ -32,6 +34,20 @@ export async function readOfferVersion(tx: Tx, workspaceId: string, offerVersion
 }
 
 export type OfferFacts = NonNullable<Awaited<ReturnType<typeof readOfferVersion>>>;
+
+/**
+ * evidence: the offer a product sells now: its approved version, else its newest version that
+ * is not superseded (a draft waiting for approval). Null when it has none.
+ */
+export async function readLiveOffer(tx: Tx, workspaceId: string, productId: string): Promise<OfferFacts | null> {
+  const [row] = await tx
+    .select({ id: offerVersions.id })
+    .from(offerVersions)
+    .where(and(eq(offerVersions.workspaceId, workspaceId), eq(offerVersions.productId, productId), ne(offerVersions.status, 'superseded')))
+    .orderBy(sql`case when ${offerVersions.status} = 'approved' then 0 else 1 end`, desc(offerVersions.versionNo))
+    .limit(1);
+  return row ? readOfferVersion(tx, workspaceId, row.id) : null;
+}
 
 /** evidence: product name, for link slugs and page titles. */
 export async function readProduct(tx: Tx, workspaceId: string, productId: string) {

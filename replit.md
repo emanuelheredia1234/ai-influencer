@@ -1,7 +1,7 @@
 # AI Influencer Studio - instructions for Replit Agent
 
 ## Ground rules
-- This repository is developed on GitHub (branch `main` is the source of truth). Replit only runs and publishes it.
+- This repository is developed on GitHub (branch `claude/nice-pasteur-29obpy` is the source of truth; sync with `git pull --ff-only origin claude/nice-pasteur-29obpy`). Replit only runs and publishes it.
 - Do NOT restructure the project, convert it to a pnpm workspace or "artifacts" layout, or replace Next.js.
 - Do NOT add Replit connectors or integrations (Stripe connector, Replit Auth, Clerk, Replit AI Integrations,
   App Storage templates, Replit Database helpers). Stripe, Upload-Post, email and the model providers use the

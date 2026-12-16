@@ -16,7 +16,7 @@ import type { ConsentMode, ConsentState } from '@/db/types';
 import { hashToken, hmacHex, safeEqual, sha256Hex } from '@/lib/crypto';
 import { newId, newSecretToken } from '@/lib/ids';
 import { DAY, MINUTE } from '@/lib/time';
-import { resolveWorkspaceSettings, type Ctx } from '@/server/core';
+import { resolveWorkspaceSettings, sampleClock, systemCtx, type Ctx } from '@/server/core';
 import { deviceOf } from './classify';
 import { assignArm } from './stats';
 
@@ -100,7 +100,9 @@ export async function loadSessionForRef(tx: Tx, parsed: { sessionId: string; ver
     .limit(1);
   if (!version) return null;
   const { session } = found;
-  const mode = resolveWorkspaceSettings(found.settings).consentMode;
+  // Judged by the mode the visitor answered under, so a later settings change cannot turn a
+  // declined session into a measured one (or the reverse).
+  const mode = session.consentMode ?? resolveWorkspaceSettings(found.settings).consentMode;
   const permitted = attributionPermitted(session.consent, mode);
   return {
     workspaceId: session.workspaceId,
@@ -199,6 +201,16 @@ export async function lookupPage(slug: string): Promise<PageLookup | null> {
 /* ───────────── session handshake ───────────── */
 
 /**
+ * A finished sample workspace is a fixed record (REQUIREMENTS M5): what visitors do there is
+ * kept as test traffic (clicks, sessions and their events), like a visitor's purchase is kept
+ * as a test order, so the sample's figures never drift.
+ */
+export async function isFinishedSample(workspaceId: string, isDemo: boolean): Promise<boolean> {
+  if (!isDemo) return false;
+  return (await sampleClock(await systemCtx(workspaceId))) !== null;
+}
+
+/**
  * A fresh visitor id for a first visit. While a test runs and the browser rendered one of its
  * arms, the id is drawn so that it hashes to that arm: the arm the visitor saw is the arm stored
  * for the session and the arm every later view shows (stable assignment, X2). The rendered arm was
@@ -272,6 +284,7 @@ export async function establishSession(input: EstablishInput): Promise<Establish
   }
   const sessionToken = existing ? input.sessionToken! : newSecretToken();
   const device = deviceOf(input.userAgent);
+  const sampleVisit = await isFinishedSample(workspace.id, workspace.isDemo);
 
   const result = await withWorkspace(workspace.id, async (tx) => {
     let session: typeof visitorSessions.$inferSelect | null | undefined = existing;
@@ -286,7 +299,9 @@ export async function establishSession(input: EstablishInput): Promise<Establish
           visitorKey: visitorKey ?? visitorKeyOf(newSecretToken()),
           landingPageId: page.id,
           consent: input.consent,
+          consentMode: workspace.consentMode,
           device,
+          isTest: sampleVisit,
           startedAt: input.now,
           lastSeenAt: input.now,
         })
@@ -300,6 +315,7 @@ export async function establishSession(input: EstablishInput): Promise<Establish
         .update(visitorSessions)
         .set({
           consent: input.consent,
+          consentMode: workspace.consentMode,
           firstClickId: null,
           lastClickId: null,
           lastClickAt: null,
@@ -312,7 +328,7 @@ export async function establishSession(input: EstablishInput): Promise<Establish
       return { sessionId, experiment: null };
     }
 
-    let isTest = session!.isTest;
+    let isTest = session!.isTest || sampleVisit;
     let firstClickId = session!.firstClickId;
     let lastClickId = session!.lastClickId;
     let lastClickAt = session!.lastClickAt;
@@ -353,6 +369,7 @@ export async function establishSession(input: EstablishInput): Promise<Establish
       .update(visitorSessions)
       .set({
         consent: input.consent,
+        consentMode: workspace.consentMode,
         visitorKey: visitorKey ?? session!.visitorKey,
         landingPageId: page.id,
         firstClickId,

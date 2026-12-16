@@ -4,9 +4,12 @@ export {
   effectiveHealth,
   getProduct,
   getProductRecord,
+  listDeliverableFiles,
   listProducts,
   requireProduct,
+  setProductDeliverable,
   type CreateProductInput,
+  type DeliverableFile,
   type ProductRecord,
   type ProductSummary,
   type SourceOverview,
@@ -53,7 +56,18 @@ export {
   type ConflictResolution,
   type PriceComparison,
 } from './conflicts';
-export { listPendingRegeneration, onOfferChanged, type AffectedDependent, type OfferChange, type OfferChangeListener } from './changes';
+export {
+  listPendingRegeneration,
+  onOfferChanged,
+  onOfferSuperseded,
+  onPriceConflict,
+  type AffectedDependent,
+  type OfferSupersededEvent,
+  type OfferChange,
+  type OfferChangeListener,
+  type PriceConflictEvent,
+  type PriceConflictListener,
+} from './changes';
 export { recheckBeforeRelease, refreshSource, requestRefresh, type RefreshOutcome, type ReleaseChange } from './watch';
 export {
   findActiveGrant,
