@@ -130,7 +130,10 @@ export default async function NewCampaignPage({ searchParams }: { searchParams: 
                 />
                 <MoneyField name="budgetCap" label="Campaign spending limit" currency={currency} optional hint="Inside the monthly limit. Leave empty to use the monthly limit only." />
                 <TextField name="name" label="Name" optional hint={`Default: ${chosen.product.name} and the campaign code.`} maxLength={120} />
-                <Callout tone="info">Preview only: nothing is published, no price changes and no render is paid for until you approve it.</Callout>
+                <Callout tone="info">
+                  Preview only: nothing is published, no price changes and no render is paid for until you approve it. The studio researches the offer,
+                  plans, drafts and checks distribution and measurement step by step; you follow each step on the next page.
+                </Callout>
                 <div>
                   <SubmitButton icon="megaphone" pendingLabel="Building the preview…">
                     Build campaign preview

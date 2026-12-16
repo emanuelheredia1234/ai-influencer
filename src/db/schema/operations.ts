@@ -269,7 +269,13 @@ export const decisions = pgTable(
     proposedBy: text('proposed_by'),
     decidedAt: ts('decided_at').notNull().defaultNow(),
   },
-  (t) => [index('decisions_ws_idx').on(t.workspaceId, t.scope, t.decidedAt)],
+  (t) => [
+    index('decisions_ws_idx').on(t.workspaceId, t.scope, t.decidedAt),
+    // One weekly-review proposal per workspace and week (subjectId = "2026-W51"): the job is retryable.
+    uniqueIndex('decisions_weekly_uq')
+      .on(t.workspaceId, t.scope, t.subjectId)
+      .where(sql`scope = 'weekly_review'`),
+  ],
 );
 
 /**
@@ -389,4 +395,63 @@ export const blobs = pgTable(
     createdAt: createdAt(),
   },
   (t) => [index('blobs_ws_idx').on(t.workspaceId)],
+);
+
+/* ───────────── campaign preview runs (operations: REQUIREMENTS W1, S1–S6) ───────────── */
+
+/** One step of a "Build campaign preview" run, as shown on its progress page. */
+export interface PreviewStepRecord {
+  key: 'research' | 'plan' | 'creative' | 'distribution' | 'measurement';
+  state: 'todo' | 'running' | 'done' | 'held' | 'failed';
+  /** One plain sentence: what the step found or produced. */
+  summary: string;
+  /** Why the step is held or failed, or what the owner should know (price mismatch, missing rights, no budget). */
+  reasons: { code: string; message: string; href?: string; blocking: boolean }[];
+  /** Small structured output for the page (counts, ids, channel rules, metrics). */
+  output: Record<string, unknown>;
+  /** Jobs this step queued and waits on. */
+  jobIds: string[];
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+
+/**
+ * A "Build campaign preview" run: the coordinator moves it through its specialist steps as
+ * separate queued jobs. Preview only: a run never publishes, changes a price or starts a render.
+ */
+export const previewRuns = pgTable(
+  'preview_runs',
+  {
+    id: pk(),
+    workspaceId: workspaceId(),
+    productId: text('product_id').notNull(),
+    offerVersionId: text('offer_version_id'),
+    /** Set once the creative step has created the campaign. */
+    campaignId: text('campaign_id'),
+    /** A presenter version id, `template:<archetype>` or `propose`. */
+    presenterChoice: text('presenter_choice').notNull(),
+    primaryOutcome: text('primary_outcome').notNull().default('sales'),
+    budgetCapMinor: integer('budget_cap_minor'),
+    name: text('name'),
+    status: text('status').$type<'queued' | 'running' | 'ready' | 'held' | 'failed' | 'cancelled'>().notNull().default('queued'),
+    currentStep: text('current_step'),
+    steps: jsonb('steps').$type<PreviewStepRecord[]>().notNull().default([]),
+    /** The coordinator's plan: priorities, cost ceiling, reason and stop date (W1). */
+    plan: jsonb('plan').$type<Record<string, unknown>>(),
+    /** Coordinator ticks queued so far; each tick has its own task key. */
+    tick: integer('tick').notNull().default(0),
+    lastJobId: text('last_job_id'),
+    /**
+     * Which delivery of the latest tick is working on the run (`<jobId>#<attempt>`). A second
+     * delivery of the same attempt finds it taken and ends without acting.
+     */
+    tickClaim: text('tick_claim'),
+    stopReason: text('stop_reason'),
+    isDemo: boolean('is_demo').notNull().default(false),
+    createdBy: text('created_by').notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    finishedAt: ts('finished_at'),
+  },
+  (t) => [index('preview_runs_ws_idx').on(t.workspaceId, t.createdAt), index('preview_runs_campaign_idx').on(t.workspaceId, t.campaignId)],
 );

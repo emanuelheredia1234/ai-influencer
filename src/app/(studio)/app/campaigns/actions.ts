@@ -6,17 +6,15 @@ import { z } from 'zod';
 import { parseMoney } from '@/lib/money';
 import { ValidationError } from '@/lib/errors';
 import { getCtx, parseForm, requireRole, runAction, type ActionResult } from '@/server/core';
+import { startCampaignPreview } from '@/server/operations';
 import {
   approveRender,
   approveScript,
   buildExport,
   cancelRender,
-  createCampaign,
   createCreative,
-  createPresenter,
   editScript,
   getScriptRevision,
-  listCreatives,
   rejectRender,
   rejectScript,
   requestDraft,
@@ -52,36 +50,33 @@ const createSchema = z.object({
 });
 
 /**
- * "Build campaign preview" (REQUIREMENTS S4): creates the campaign in preview with a product
- * tour and a worked example, and queues their first drafts. Preview only: nothing is published,
- * no price changes and no render is paid for.
+ * "Build campaign preview" (REQUIREMENTS S4, W1): hands the setup to the operations
+ * coordinator, which researches the offer, plans, creates the campaign with a product tour and
+ * a worked example, drafts both and writes the distribution and measurement plans, as queued
+ * steps. Preview only: nothing is published, no price changes and no render is paid for.
  */
 export async function buildCampaignPreviewAction(_previous: ActionResult<{ id: string }> | null, formData: FormData): Promise<ActionResult<{ id: string }>> {
   return runAction(async () => {
     const input = parseForm(createSchema, formData);
     const ctx = await getCtx();
     requireRole(ctx, 'editor');
-    let presenterVersionId = input.presenter;
     if (input.presenter.startsWith('template:')) {
       const template = input.presenter.slice('template:'.length);
       if (template !== 'organizer' && template !== 'explainer' && template !== 'skeptic') {
         throw new ValidationError('Choose a presenter.', { fieldErrors: { presenter: ['Choose a presenter.'] } });
       }
-      presenterVersionId = (await createPresenter(ctx, { template })).version.id;
     }
-    const campaign = await createCampaign(ctx, {
+    const run = await startCampaignPreview(ctx, {
       productId: input.productId,
       offerVersionId: input.offerVersionId,
-      presenterVersionId,
+      presenterChoice: input.presenter,
       primaryOutcome: input.primaryOutcome,
       budgetCapMinor: input.budgetCap,
-      name: input.name || undefined,
-      starterCreatives: true,
+      name: input.name || null,
     });
-    for (const creative of await listCreatives(ctx, { campaignId: campaign.id })) await requestDraft(ctx, creative.id);
     revalidatePath('/app/campaigns');
     revalidatePath('/app', 'layout');
-    redirect(`${campaignPath(campaign.id)}?created=1`);
+    redirect(`/app/preview/${run.id}`);
   });
 }
 
