@@ -1,0 +1,356 @@
+@import 'tailwindcss';
+
+/*
+ * Design tokens (docs/ARCHITECTURE.md §13). The same values are exported from
+ * src/ui/tokens.ts for code that needs them outside CSS; tests keep the two in step.
+ */
+@theme inline {
+  --font-sans: var(--font-dm-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-space-grotesk), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-dm-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@theme {
+  --color-ink: #1b1740;
+  --color-violet: #4f3db8;
+  --color-lavender: #b8acf6;
+  --color-mint: #a6f0cf;
+  --color-wash: #efedfb;
+  --color-mist: #f4f5f8;
+  --color-slate: #4b5565;
+  --color-line: #e3e5ec;
+
+  /* Darker steps for hover and pressed states. */
+  --color-violet-deep: #3f2f9c;
+  --color-ink-soft: #2a2559;
+
+  /* Status tints: text / background / border. */
+  --color-held: #9b1c1c;
+  --color-held-tint: #fde8e8;
+  --color-held-line: #f3b4b4;
+  --color-review: #7a4d00;
+  --color-review-tint: #fdf1d3;
+  --color-review-line: #ecd08c;
+  --color-done: #0b5d3f;
+  --color-done-tint: #ddf8ec;
+  --color-done-line: #9fe3c4;
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    scroll-padding-top: 4rem;
+  }
+
+  body {
+    background-color: var(--color-mist);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: 1rem;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    letter-spacing: -0.01em;
+  }
+
+  /* A visible keyboard focus ring everywhere; mint on dark surfaces. */
+  :focus-visible {
+    outline: 2px solid var(--color-violet);
+    outline-offset: 2px;
+  }
+
+  .on-dark :focus-visible,
+  .on-dark:focus-visible {
+    outline-color: var(--color-mint);
+  }
+
+  /* 16 px form text keeps iOS from zooming the page when a field gets focus. */
+  input,
+  select,
+  textarea {
+    font-size: 1rem;
+  }
+
+  button,
+  [role='button'],
+  summary {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  summary::-webkit-details-marker {
+    display: none;
+  }
+
+  summary {
+    list-style: none;
+  }
+
+  ::selection {
+    background-color: var(--color-lavender);
+    color: var(--color-ink);
+  }
+
+  dialog {
+    color: inherit;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    ::before,
+    ::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+@layer components {
+  /* Small uppercase label in the mono face. */
+  .eyebrow {
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    line-height: 1.25rem;
+    text-transform: uppercase;
+  }
+
+  /* Numbers in tables and tiles: mono face, digits of equal width. */
+  .num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /*
+   * DataTable. Cell spacing and alignment live here rather than in utility classes, so the
+   * stacked layout below can override them.
+   */
+  .dt-cell,
+  .dt-head {
+    padding: 0.75rem 1rem;
+    text-align: left;
+    vertical-align: top;
+  }
+
+  .dt-head {
+    padding-bottom: 0.625rem;
+    padding-top: 0.625rem;
+  }
+
+  .dt-right {
+    text-align: right;
+  }
+
+  /* The column with the row's button takes only the room the button needs. */
+  .dt-cell[data-actions='true'] {
+    white-space: nowrap;
+    width: 1%;
+  }
+
+  @media (min-width: 640px) {
+    .dt-cell,
+    .dt-head {
+      padding-left: 1.25rem;
+      padding-right: 1.25rem;
+    }
+  }
+
+  /*
+   * Stacked mode. When the table's own box is narrower than 35rem every row becomes a block
+   * and every cell a "label … value" line, so a wide table never forces sideways scrolling
+   * on a phone. It is a container query, not a screen-width one: a table squeezed next to
+   * the sidebar or inside a narrow column stacks as well.
+   * The header row stays in the document for assistive technology but is not drawn.
+   */
+  .dt-wrap {
+    container: dt / inline-size;
+  }
+
+  @container dt (max-width: 35rem) {
+    .dt-stack,
+    .dt-stack tbody,
+    .dt-stack tfoot,
+    .dt-stack tr {
+      display: block;
+    }
+
+    .dt-stack thead {
+      border: 0;
+      clip-path: inset(50%);
+      height: 1px;
+      margin: -1px;
+      overflow: hidden;
+      padding: 0;
+      position: absolute;
+      white-space: nowrap;
+      width: 1px;
+    }
+
+    .dt-stack tr {
+      border-bottom: 1px solid var(--color-line);
+      padding: 0.75rem 1rem;
+    }
+
+    .dt-stack tbody tr:last-child {
+      border-bottom: 0;
+    }
+
+    .dt-stack tfoot tr {
+      border-bottom: 0;
+      border-top: 1px solid var(--color-line);
+    }
+
+    /* A cell is one line: its column heading on the left, its value on the right. */
+    .dt-stack .dt-cell {
+      align-items: baseline;
+      display: flex;
+      gap: 1rem;
+      justify-content: space-between;
+      min-width: 0;
+      padding: 0.1875rem 0;
+      text-align: right;
+    }
+
+    .dt-stack .dt-cell > * {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .dt-stack .dt-cell::before {
+      color: var(--color-slate);
+      content: attr(data-label);
+      flex: none;
+      font-family: var(--font-mono);
+      font-size: 0.6875rem;
+      font-weight: 500;
+      letter-spacing: 0.08em;
+      max-width: 45%;
+      text-align: left;
+      text-transform: uppercase;
+    }
+
+    /* The row header is the block's heading: full width, no label in front. */
+    .dt-stack th.dt-cell {
+      display: block;
+      padding-bottom: 0.375rem;
+      text-align: left;
+    }
+
+    .dt-stack th.dt-cell::before {
+      content: none;
+    }
+
+    /* A cell that holds the row's button sits on its own line, on the left. */
+    .dt-stack .dt-cell[data-actions='true'] {
+      justify-content: flex-start;
+      padding-top: 0.5rem;
+      white-space: normal;
+      width: auto;
+    }
+
+    .dt-stack .dt-cell[data-actions='true']::before {
+      content: none;
+    }
+
+    /* A sentence or more: the label goes above the text instead of beside it. */
+    .dt-stack .dt-cell[data-long='true'] {
+      display: block;
+      text-align: left;
+    }
+
+    .dt-stack .dt-cell[data-long='true']::before {
+      display: block;
+      max-width: none;
+    }
+
+    .dt-stack .dt-cell[data-empty='true'] {
+      display: block;
+      padding: 0.25rem 0;
+      text-align: left;
+    }
+
+    .dt-stack .dt-cell[data-empty='true']::before {
+      content: none;
+    }
+  }
+
+  .skeleton {
+    animation: skeleton-pulse 1.6s ease-in-out infinite;
+    background-color: var(--color-line);
+    border-radius: 0.375rem;
+  }
+
+  @keyframes skeleton-pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.5;
+    }
+  }
+
+  .spinner {
+    animation: spinner-turn 0.8s linear infinite;
+  }
+
+  @keyframes spinner-turn {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  /* Bottom sheet (the "More" menu on phones) and the confirmation dialog. */
+  dialog.sheet {
+    background: white;
+    border: 0;
+    border-radius: 1rem 1rem 0 0;
+    bottom: 0;
+    left: 0;
+    margin: 0;
+    max-height: 85dvh;
+    max-width: none;
+    padding: 0;
+    position: fixed;
+    top: auto;
+    width: 100%;
+  }
+
+  dialog.modal {
+    background: white;
+    border: 0;
+    border-radius: 0.75rem;
+    margin: auto;
+    max-width: min(28rem, calc(100vw - 2rem));
+    padding: 0;
+    width: 100%;
+  }
+
+  dialog.sheet::backdrop,
+  dialog.modal::backdrop {
+    background: rgb(27 23 64 / 0.55);
+  }
+}
+
+/* Padding that clears the phone's home indicator. */
+@utility pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@utility pb-safe-6 {
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 1.5rem);
+}
