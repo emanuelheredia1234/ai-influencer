@@ -60,12 +60,13 @@ async function lockExperiment(tx: Tx, ctx: Ctx, id: string): Promise<Experiment>
   return row;
 }
 
-async function pageOf(tx: Tx, ctx: Ctx, landingPageId: string) {
-  const [page] = await tx
+async function pageOf(tx: Tx, ctx: Ctx, landingPageId: string, opts: { lock?: boolean } = {}) {
+  const query = tx
     .select()
     .from(landingPages)
     .where(and(eq(landingPages.id, landingPageId), eq(landingPages.workspaceId, ctx.workspaceId)))
     .limit(1);
+  const [page] = opts.lock ? await query.for('update') : await query;
   if (!page) throw new NotFoundError('Landing page');
   return page;
 }
@@ -159,7 +160,8 @@ export async function startExperiment(ctx: Ctx, id: string): Promise<Experiment>
     const problems = stoppingRuleProblems(exp);
     if (problems.length > 0) throw new BlockedError('not_approved', `Define the ${problems.join(', ')} before starting the test.`);
 
-    const page = await pageOf(tx, ctx, exp.landingPageId);
+    // Lock the page so two tests started at once on it are checked one after the other.
+    const page = await pageOf(tx, ctx, exp.landingPageId, { lock: true });
     if (page.status !== 'published') throw new BlockedError('held', 'The page is not live, so the test cannot run.');
     if (page.currentVersionId !== exp.controlVersionId) {
       throw new ConflictError('The page now shows a different version than this test\'s original. Draft a new test.');
