@@ -824,6 +824,7 @@ CREATE TABLE "payment_events" (
 	"workspace_id" text,
 	"provider" text NOT NULL,
 	"provider_account" text,
+	"signed_workspace_id" text,
 	"provider_event_id" text NOT NULL,
 	"type" text NOT NULL,
 	"livemode" boolean DEFAULT false NOT NULL,
@@ -1245,7 +1246,7 @@ CREATE INDEX "visitor_sessions_page_idx" ON "visitor_sessions" USING btree ("wor
 CREATE UNIQUE INDEX "deliveries_token_uq" ON "deliveries" USING btree ("token_hash");
 CREATE INDEX "deliveries_entitlement_idx" ON "deliveries" USING btree ("workspace_id","entitlement_id");
 CREATE UNIQUE INDEX "deliveries_initial_uq" ON "deliveries" USING btree ("entitlement_id") WHERE kind = 'initial';
-CREATE UNIQUE INDEX "disputes_provider_uq" ON "disputes" USING btree ("provider","provider_dispute_id");
+CREATE UNIQUE INDEX "disputes_provider_uq" ON "disputes" USING btree ("workspace_id","provider","provider_dispute_id");
 CREATE UNIQUE INDEX "entitlements_order_version_uq" ON "entitlements" USING btree ("order_id","offer_version_id");
 CREATE UNIQUE INDEX "ledger_dedupe_uq" ON "ledger_entries" USING btree ("workspace_id","dedupe_key");
 CREATE INDEX "ledger_period_idx" ON "ledger_entries" USING btree ("workspace_id","period","kind");
@@ -1259,7 +1260,7 @@ CREATE INDEX "orders_status_idx" ON "orders" USING btree ("workspace_id","status
 CREATE UNIQUE INDEX "payment_events_provider_event_uq" ON "payment_events" USING btree ("provider","provider_event_id");
 CREATE INDEX "payment_events_order_idx" ON "payment_events" USING btree ("order_id");
 CREATE INDEX "payment_events_status_idx" ON "payment_events" USING btree ("status","received_at");
-CREATE UNIQUE INDEX "refunds_provider_uq" ON "refunds" USING btree ("provider","provider_refund_id");
+CREATE UNIQUE INDEX "refunds_provider_uq" ON "refunds" USING btree ("workspace_id","provider","provider_refund_id");
 CREATE INDEX "refunds_order_idx" ON "refunds" USING btree ("workspace_id","order_id");
 CREATE UNIQUE INDEX "seller_feed_ref_uq" ON "seller_feed_records" USING btree ("workspace_id","product_id","reference_id");
 CREATE INDEX "access_log_ws_idx" ON "access_log" USING btree ("workspace_id","created_at");

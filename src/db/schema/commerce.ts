@@ -23,6 +23,15 @@ export const orders = pgTable(
     productId: text('product_id').notNull(),
     offerVersionId: text('offer_version_id').notNull(),
     landingPageId: text('landing_page_id'),
+    /** The landing page version the checkout started from (with `sessionId`, rebuilds the session reference). */
+    landingPageVersionId: text('landing_page_version_id'),
+    /** Opaque marketing references captured at checkout start, only when consent permits. */
+    linkId: text('link_id'),
+    clickId: text('click_id'),
+    campaignId: text('campaign_id'),
+    creativeId: text('creative_id'),
+    /** Pinned before the first provider call, so a retried checkout sends identical parameters. */
+    checkoutExpiresAt: ts('checkout_expires_at'),
     /** Price, currency and version are resolved on the server at checkout start. */
     amountMinor: integer('amount_minor').notNull(),
     currency: text('currency').notNull(),
@@ -76,6 +85,12 @@ export const paymentEvents = pgTable(
     workspaceId: text('workspace_id').references(() => workspaces.id, { onDelete: 'cascade' }),
     provider: text('provider').$type<'stripe' | 'mock'>().notNull(),
     providerAccount: text('provider_account'),
+    /**
+     * Whose secret verified the event: a workspace's own webhook secret (that workspace id), or
+     * null for the deployment's secret. An event is only ever adopted into its signer's workspace
+     * (or any workspace when the deployment signed it).
+     */
+    signedWorkspaceId: text('signed_workspace_id'),
     providerEventId: text('provider_event_id').notNull(),
     type: text('type').notNull(),
     livemode: boolean('livemode').notNull().default(false),
@@ -120,7 +135,9 @@ export const refunds = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
-    uniqueIndex('refunds_provider_uq').on(t.provider, t.providerRefundId),
+    // Per workspace: a simulated provider reserves refund ids per workspace, and a refund
+    // always belongs to an order of the same workspace.
+    uniqueIndex('refunds_provider_uq').on(t.workspaceId, t.provider, t.providerRefundId),
     index('refunds_order_idx').on(t.workspaceId, t.orderId),
   ],
 );
@@ -146,7 +163,7 @@ export const disputes = pgTable(
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
-  (t) => [uniqueIndex('disputes_provider_uq').on(t.provider, t.providerDisputeId)],
+  (t) => [uniqueIndex('disputes_provider_uq').on(t.workspaceId, t.provider, t.providerDisputeId)],
 );
 
 /** One entitlement per paid order and product version (REQUIREMENTS O4). */
