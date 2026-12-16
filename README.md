@@ -36,6 +36,14 @@ npm run dev
 Open <http://localhost:3000> and create the first account (it owns its own workspace). Further
 sign-ups are closed unless `ALLOW_SIGNUP=true`; invite people from Settings → Members.
 
+The root address `/` is the public landing page for visitors: the sample Monday Map planner
+followed from file to sale. It reads no database, may be indexed (`robots.txt` keeps `/app`,
+`/api/`, `/login`, `/register` and `/invite/` out) and sends a browser with a session cookie
+straight to the console at `/app`. It offers "Create your studio" only with `ALLOW_SIGNUP=true`;
+otherwise "Sign in", saying new accounts are by invitation (on a fresh install the sign-in page
+links "Create the first account"). With the demo seed on, it links the sample workspaces' public
+pages once they exist.
+
 FFmpeg is optional: with it installed, renders are real MP4 files; without it they are
 simulated placeholder clips. See [docs/SETUP.md](docs/SETUP.md) for Postgres, FFmpeg and tests.
 
@@ -102,7 +110,7 @@ All are optional for local use. A template without values is in [.env.example](.
 | `DATABASE_URL` | Postgres connection | embedded PGlite in `.data/pglite` |
 | `APP_SECRET` | signing + encryption key (≥ 32 chars) | generated once and stored in the database (Settings → Connections reports it) |
 | `APP_URL` | public base URL | derived from Replit env or request |
-| `ALLOW_SIGNUP` | allow new workspaces after the first account | `false` |
+| `ALLOW_SIGNUP` | allow new workspaces after the first account; the landing page offers "Create your studio" only when it is on | `false` |
 | `LLM_PROVIDER`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `LLM_MODEL` | model adapter | simulator |
 | `LLM_PRICE_OVERRIDES` | JSON array of model price rows that replace or add to the built-in table (used for model cost estimates) | built-in prices |
 | `UPLOAD_POST_API_KEY` | publishing | simulator |

@@ -115,17 +115,25 @@ function normalizeUrl(url: string): string {
 }
 
 /**
- * Public base URL without a trailing slash: `APP_URL`, else the Replit domain (the published
- * domain for a deployment, the dev domain in the workspace), else `http://localhost:PORT`.
+ * The public base URL the deployment is configured with, without a trailing slash: `APP_URL`,
+ * else the Replit domain (the published domain for a deployment, the dev domain in the
+ * workspace). Undefined when neither is set: callers that must not guess a host (the landing
+ * page's `metadataBase`) use this instead of `appUrl()`.
  */
-export function appUrl(): string {
+export function configuredAppUrl(): string | undefined {
   const explicit = read('APP_URL');
   if (explicit) return normalizeUrl(explicit);
 
   const published = firstDomain(read('REPLIT_DOMAINS'));
   const dev = read('REPLIT_DEV_DOMAIN');
   const replit = read('REPLIT_DEPLOYMENT') === '1' ? (published ?? dev) : (dev ?? published);
-  if (replit) return normalizeUrl(replit);
+  return replit ? normalizeUrl(replit) : undefined;
+}
 
-  return `http://localhost:${env.port}`;
+/**
+ * Public base URL without a trailing slash: `APP_URL`, else the Replit domain (the published
+ * domain for a deployment, the dev domain in the workspace), else `http://localhost:PORT`.
+ */
+export function appUrl(): string {
+  return configuredAppUrl() ?? `http://localhost:${env.port}`;
 }

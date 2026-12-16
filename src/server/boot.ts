@@ -6,6 +6,7 @@
  * job it cannot run; the database is opened (and migrated) before anything reads it.
  */
 import { getEngine } from '@/db/client';
+import { markDemoReady } from '@/lib/demo-ready';
 import { env } from '@/lib/env';
 import { errorMessage } from '@/lib/errors';
 import { startWorker } from '@/server/core';
@@ -60,6 +61,8 @@ async function run(opts: BootOptions): Promise<BootReport> {
     try {
       const demo = await ensureDemoWorkspace();
       report.demo = demo.created ? 'created' : 'present';
+      // From now on the landing page may link the samples' public pages.
+      markDemoReady();
       console.log(`[boot] demo workspace ${report.demo}`);
     } catch (error) {
       report.demo = 'failed';

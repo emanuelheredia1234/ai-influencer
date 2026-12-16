@@ -31,6 +31,8 @@ inside the web process (started from `src/instrumentation.ts`), Tailwind 4, Vite
   `UPLOAD_POST_WEBHOOK_SECRET`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `RESEND_API_KEY`.
 - Configuration: `APP_URL` (published URL), `APP_ALLOWED_ORIGINS` (custom domain), `SEED_DEMO`, `RUN_WORKER`.
   Full list: README.md, "Environment variables".
+- The public landing page (`/`) offers "Create your studio" only with `ALLOW_SIGNUP=true`. Unset, it offers
+  "Sign in" and says new accounts are by invitation: decide before sending visitors to it.
 - Files are stored in the database when `DATABASE_URL` is set (`STORAGE_DRIVER=db`); do not add another storage.
 - FFmpeg comes from `[nix] packages`. Fonts are bundled in `assets/fonts`.
 - Without keys every provider runs as a simulator; the sample workspaces always do.

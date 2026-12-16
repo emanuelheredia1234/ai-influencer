@@ -4,6 +4,7 @@
  * L2, X3). Runs on real Postgres too when TEST_DATABASE_URL is set.
  */
 import { beforeAll, describe, expect, it } from 'vitest';
+import { COMPARISON_FIGURES, PILOT_FIGURES, QUEUE_ITEMS } from '@/app/(marketing)/_parts/figures';
 import { formatMoney } from '@/lib/money';
 import { asRole } from '../helpers/factories';
 import { systemCtx, type Ctx } from '@/server/core';
@@ -180,5 +181,93 @@ describe('example library (L2)', () => {
     // The library adds no money to the month: the portfolio still reconciles to $132.30.
     const view = await portfolio(pilot, { period: PILOT_PERIOD });
     expect(view.totals).toEqual([expect.objectContaining({ currency: 'USD', afterListedCostsMinor: 13230, reconciles: true })]);
+  });
+});
+
+describe('landing page figures (src/app/(marketing)/_parts/figures.ts)', () => {
+  // The public landing page prints these literals; they must be what the seeded demo shows.
+  const whole = (minor: number) => usd(minor).replace(/\.00$/, '');
+  const count = (n: number | null | undefined) => (n ?? 0).toLocaleString('en-US');
+  const percent = (share: number) => `${Number((share * 100).toFixed(2))}%`;
+
+  it('Monday Map pilot: dashboard, ledger, funnel, budget and queue', async () => {
+    const p = PILOT_FIGURES;
+    const dash = await dashboard(pilot, { period: PILOT_PERIOD });
+    const c = dash.currencies[0]!;
+    expect(usd(c.contributionMinor)).toBe(p.afterListedCosts);
+    expect(String(c.paidOrders)).toBe(p.paidOrders);
+    expect(String(c.fullRefunds)).toBe(p.fullRefunds);
+    expect(`${(c.linked!.share! * 100).toFixed(1)}%`).toBe(p.linkedShare);
+    expect(c.linked!.detail).toBe(p.linkedOf);
+    const bars = Object.fromEntries(c.approaches.map((a) => [a.angle, a]));
+    expect(usd(bars.product_tour!.contributionMinor)).toBe(p.tour.earned);
+    expect(usd(bars.worked_example!.contributionMinor)).toBe(p.worked.earned);
+    expect(String(bars.worked_example!.orders)).toBe(p.worked.paid);
+    const excluded = Object.fromEntries(c.excludes.lines.map((l) => [l.key, l.amountMinor]));
+    expect(usd(excluded.unlinked)).toBe(p.unlinkedAmount);
+    expect(String(c.excludes.unlinkedOrders)).toBe(p.unlinkedOrders);
+    const conversion = Object.fromEntries(dash.conversion.map((r) => [r.key, r.conversion]));
+    expect(percent(conversion.product_tour!)).toBe(p.tour.conversion);
+    expect(percent(conversion.worked_example!)).toBe(p.worked.conversion);
+
+    const funnel = await funnelTable(pilot, { period: PILOT_PERIOD });
+    for (const [angle, figures] of [
+      ['product_tour', p.tour],
+      ['worked_example', p.worked],
+    ] as const) {
+      const row = funnel.rows.find((r) => r.angle === angle)!;
+      expect([row.code, row.views, row.clicks, row.sessions, row.starts, row.paid, row.refunds].map((v) => (typeof v === 'number' ? count(v) : v))).toEqual([
+        figures.code,
+        figures.views,
+        figures.clicks,
+        figures.sessions,
+        figures.starts,
+        figures.paid,
+        figures.refunds,
+      ]);
+    }
+
+    const view = await budgetView(pilot, PILOT_PERIOD);
+    const ledger = Object.fromEntries(view.ledger.currencies[0]!.lines.map((l) => [l.kind, usd(l.amountMinor)]));
+    expect(ledger).toEqual({
+      sale: p.ledger.sales,
+      refund: p.ledger.refund,
+      processing_fee: p.ledger.fees,
+      production: p.ledger.production,
+      shared_tools: p.ledger.sharedTools,
+    });
+    expect(usd(view.ledger.currencies[0]!.afterListedCostsMinor)).toBe(p.afterListedCosts);
+    expect([view.tiles!.capMinor, view.tiles!.fixedMinor, view.tiles!.workMinor, view.tiles!.uncommittedMinor].map(whole)).toEqual([
+      p.budget.cap,
+      p.budget.sharedTools,
+      p.budget.clipsSpend,
+      p.budget.uncommitted,
+    ]);
+    expect(String(view.tiles!.settledClips)).toBe(p.clips);
+    expect(new Set(view.reservations.map((r) => usd(r.committedMinor)))).toEqual(new Set([p.clipCost]));
+
+    const tiles = await consoleTiles(pilot);
+    expect(`${tiles.linkedOrders} / ${tiles.paidOrders}`).toBe(p.queue.linked);
+    expect(whole(tiles.budgetTile!.amountMinor)).toBe(p.queue.unusedBudget);
+    expect(String(tiles.offersOnHold)).toBe(p.queue.offersOnHold);
+    const queue = await ownerQueue(pilot, { schedule: false });
+    expect(queue.items.map((i) => [i.chip, i.title, i.body, i.action.label])).toEqual(QUEUE_ITEMS.map((i) => [i.chip, i.title, i.body, i.action]));
+  });
+
+  it('presenter comparison', async () => {
+    const cmp = await presenterComparison(comparison, { period: COMPARISON_PERIOD });
+    for (const figures of COMPARISON_FIGURES.presenters) {
+      const row = cmp.rows.find((r) => r.name === figures.name)!;
+      const money = row.money[0]!;
+      expect([count(row.views), count(row.clicks), count(row.orders), usd(money.mediaCostMinor), usd(money.contributionMinor)]).toEqual([
+        figures.views,
+        figures.clicks,
+        figures.orders,
+        figures.production,
+        figures.left,
+      ]);
+      expect(usd(money.feesMinor / row.orders!)).toBe(COMPARISON_FIGURES.feePerOrder);
+    }
+    expect(usd(cmp.leaders[0]!.gapMinor)).toBe(COMPARISON_FIGURES.gap);
   });
 });

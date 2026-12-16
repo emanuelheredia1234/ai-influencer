@@ -94,9 +94,12 @@ describe('console routes', () => {
     for (const name of ['layout.tsx', 'loading.tsx', 'error.tsx', 'not-found.tsx', '_lib/ctx.ts']) {
       expect(existsSync(path.join(consoleDir, name)), name).toBe(true);
     }
-    for (const name of ['layout.tsx', 'page.tsx', 'not-found.tsx', 'error.tsx', 'global-error.tsx', 'icon.svg', 'globals.css', 'api/health/route.ts']) {
+    for (const name of ['layout.tsx', 'not-found.tsx', 'error.tsx', 'global-error.tsx', 'icon.svg', 'globals.css', 'api/health/route.ts']) {
       expect(existsSync(path.join(appDir, name)), name).toBe(true);
     }
+    // The front door (`/`) is the public landing page, in a route group of its own so its social card applies to `/` only.
+    expect(existsSync(path.join(appDir, '(marketing)/page.tsx')), '(marketing)/page.tsx').toBe(true);
+    expect(existsSync(path.join(appDir, 'page.tsx')), 'one page for /').toBe(false);
     for (const name of ['(auth)/login/page.tsx', '(auth)/register/page.tsx', '(auth)/invite/[token]/page.tsx']) {
       expect(existsSync(path.join(appDir, name)), name).toBe(true);
     }

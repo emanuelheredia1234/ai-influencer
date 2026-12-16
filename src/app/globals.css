@@ -354,3 +354,340 @@
 @utility pb-safe-6 {
   padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 1.5rem);
 }
+
+/*
+ * Landing page (src/app/(marketing)). Its styles are utilities in the markup; this block holds
+ * only what utilities cannot express: the keyframes, the "Pause animations" switch (a :has()
+ * rule that must reach every descendant and pseudo-element) and the two scroll-driven
+ * timelines, whose `animation-timeline` has to follow the `animation` shorthand. Every rule is
+ * scoped by the page's root class `.lp`. Animations are switched on in the markup with
+ * `motion-safe:` only, so a visitor who asks for less motion gets the finished still state.
+ */
+.lp:has(.lp-pause:checked) *,
+.lp:has(.lp-pause:checked) *::before,
+.lp:has(.lp-pause:checked) *::after {
+  animation-play-state: paused !important;
+}
+
+/*
+ * The two writing lines inside a cell of the sample planner's weekly grid, drawn on the landing
+ * page (the phone's video, the storyboard frames and the mini page 4). Utilities, because the
+ * grid repeats them in dozens of cells.
+ */
+@utility lp-ruled {
+  background-image: linear-gradient(var(--lp-line-strong), var(--lp-line-strong)), linear-gradient(var(--lp-line-strong), var(--lp-line-strong));
+  background-position: 50% 43.9%, 50% 78%;
+  background-repeat: no-repeat;
+  background-size: 90.2% 1px, 90.2% 1px;
+}
+
+@utility lp-ruled-mini {
+  background-image: linear-gradient(var(--lp-line-strong), var(--lp-line-strong)), linear-gradient(var(--lp-line-strong), var(--lp-line-strong));
+  background-position: 0.6em 42%, 0.6em 76%;
+  background-repeat: no-repeat;
+  background-size: calc(100% - 1.2em) 1px, calc(100% - 1.2em) 1px;
+}
+
+/*
+ * Text on the landing page avoids a lone word on the last line of paragraphs, list items and
+ * captions. In the base layer, so a `text-balance` utility on a title still wins.
+ */
+@layer base {
+  .lp :where(p, li, dd, dt, figcaption, summary) {
+    text-wrap: pretty;
+  }
+}
+
+/* On a phone with sign-up open, the sticky "Create your studio" bar covers the bottom of the
+   screen: keyboard focus and in-page jumps keep clear of it. */
+@media (max-width: 559px) {
+  html:has(.lp-bar) {
+    scroll-padding-bottom: 5.5rem;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Reading progress under the header, driven by the page's scroll position. */
+  @supports (animation-timeline: scroll()) {
+    .lp .lp-progress {
+      animation: lp-grow-x linear both;
+      animation-timeline: scroll(root block);
+    }
+  }
+
+  /* Chapter 05: each step's ring pulses once as the step comes into view. */
+  @supports (animation-timeline: view()) {
+    .lp .lp-step-ring {
+      animation: lp-step-ring linear both;
+      animation-timeline: view();
+      animation-range: entry 20% cover 45%;
+    }
+  }
+}
+
+/* Entrances (once) and short pulses. Transforms use the individual `translate` and `scale` properties, as the utilities do. */
+@keyframes lp-rise {
+  from {
+    opacity: 0;
+    translate: 0 16px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+@keyframes lp-rise-sm {
+  from {
+    opacity: 0;
+    translate: 0 14px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+@keyframes lp-grow-x {
+  from {
+    scale: 0 1;
+  }
+  to {
+    scale: 1 1;
+  }
+}
+
+@keyframes lp-ping {
+  0% {
+    scale: 0.6;
+    opacity: 0.9;
+  }
+  80%,
+  100% {
+    scale: 1.9;
+    opacity: 0;
+  }
+}
+
+@keyframes lp-trace-step {
+  0%,
+  12% {
+    translate: 0 0;
+  }
+  18% {
+    translate: 0 -2px;
+  }
+  30%,
+  100% {
+    translate: 0 0;
+  }
+}
+
+@keyframes lp-trace-ring {
+  0%,
+  12% {
+    scale: 0.9;
+    opacity: 0;
+  }
+  14% {
+    scale: 0.9;
+    opacity: 0.3;
+  }
+  30%,
+  100% {
+    scale: 1.15;
+    opacity: 0;
+  }
+}
+
+@keyframes lp-step-ring {
+  0% {
+    scale: 0.6;
+    opacity: 0;
+  }
+  35% {
+    opacity: 0.55;
+  }
+  100% {
+    scale: 1.9;
+    opacity: 0;
+  }
+}
+
+/*
+ * The hero video: the real 20-second storyboard of the sample worked example, on the render's
+ * clock. Scenes run 0–3 s, 3–8 s, 8–14 s and 14–20 s. Captions cut on their cues, like burned-in
+ * captions (the animation runs with step-end timing, so each value holds until the next
+ * keyframe); the page's highlights and handwriting ease in. The still state (no animation) is
+ * scene 2: Thursday highlighted, "Tacos" written, caption 2.
+ */
+@keyframes lp-cap-1 {
+  0% {
+    opacity: 1;
+  }
+  15%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes lp-cap-2 {
+  0% {
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  40%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes lp-cap-3 {
+  0% {
+    opacity: 0;
+  }
+  40% {
+    opacity: 1;
+  }
+  70%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes lp-cap-4 {
+  0% {
+    opacity: 0;
+  }
+  70%,
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes lp-hl-thu {
+  0%,
+  14.5% {
+    opacity: 0;
+    scale: 0.92;
+  }
+  17%,
+  38% {
+    opacity: 1;
+    scale: 1;
+  }
+  40%,
+  100% {
+    opacity: 0;
+    scale: 1;
+  }
+}
+
+@keyframes lp-hl-wed {
+  0%,
+  39.5% {
+    opacity: 0;
+    scale: 0.92;
+  }
+  42%,
+  68% {
+    opacity: 1;
+    scale: 1;
+  }
+  70%,
+  100% {
+    opacity: 0;
+    scale: 1;
+  }
+}
+
+/* Handwriting is revealed left to right with a clip on two small spans. */
+@keyframes lp-hand-tacos {
+  0%,
+  17% {
+    opacity: 0;
+    clip-path: inset(-20% 100% -20% 0);
+  }
+  17.5% {
+    opacity: 1;
+    clip-path: inset(-20% 100% -20% 0);
+  }
+  23%,
+  68% {
+    opacity: 1;
+    clip-path: inset(-20% -5% -20% 0);
+  }
+  70%,
+  100% {
+    opacity: 0;
+    clip-path: inset(-20% -5% -20% 0);
+  }
+}
+
+@keyframes lp-hand-tortillas {
+  0%,
+  42.5% {
+    opacity: 0;
+    clip-path: inset(-20% 100% -20% 0);
+  }
+  43% {
+    opacity: 1;
+    clip-path: inset(-20% 100% -20% 0);
+  }
+  52%,
+  68% {
+    opacity: 1;
+    clip-path: inset(-20% -5% -20% 0);
+  }
+  70%,
+  100% {
+    opacity: 0;
+    clip-path: inset(-20% -5% -20% 0);
+  }
+}
+
+@keyframes lp-offer {
+  0%,
+  68% {
+    opacity: 0;
+  }
+  70%,
+  98% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/*
+ * Scene 1 opens on the cropped grid and zooms in. Scenes 2 and 3 push in on the whole page (8 %,
+ * so its edges stay inside the frame) and centre it between the name plate and the caption, as
+ * the render fits the page to that space; the still state holds the same framing. The offer
+ * scene covers the page from 70 %, so the framing simply holds until the loop restarts.
+ */
+@keyframes lp-page-zoom {
+  0% {
+    scale: 1.16;
+    translate: 0 0;
+    transform-origin: 50% 28%;
+  }
+  14.5% {
+    scale: 1.22;
+    translate: 0 0;
+    transform-origin: 50% 28%;
+  }
+  15.5%,
+  98% {
+    scale: 1.08;
+    translate: 0 2.1em;
+    transform-origin: 50% 0%;
+  }
+  100% {
+    scale: 1.16;
+    translate: 0 0;
+    transform-origin: 50% 28%;
+  }
+}

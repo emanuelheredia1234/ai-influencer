@@ -45,11 +45,12 @@ async function expectConsolePage(page: Page, pathname: string, screen: string): 
 export default async function shellSpec({ baseUrl, browser }: E2EContext): Promise<void> {
   const errors: string[] = [];
 
-  /* ── 1. First visit: the front door leads to sign-in, and the first account can register ── */
+  /* ── 1. First visit: the landing page's "Sign in" leads to sign-in, and the first account can register ── */
   const phone = await openSession(browser, PHONE, { label: 'phone' });
   {
     const { page } = phone;
     await page.goto(`${baseUrl}/`);
+    await page.getByRole('banner').getByRole('link', { name: 'Sign in' }).click();
     await expectPath(page, '/login');
     check((await heading(page)) === 'Sign in', 'The front door did not lead to the sign-in page.');
     await expectNoSidewaysScroll(page, 'phone /login');
