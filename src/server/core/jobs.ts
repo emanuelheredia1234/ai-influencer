@@ -1,6 +1,6 @@
 import { hostname } from 'node:os';
 import { and, asc, desc, eq, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
-import { currentScope, withSystem, withWorkspace, type Tx } from '@/db/client';
+import { afterCommit, currentScope, withSystem, withWorkspace, type Tx } from '@/db/client';
 import { activityLog, attentionItems, jobs, workspaces } from '@/db/schema';
 import type { JobCategory, WorkflowName } from '@/db/types';
 import { NotFoundError, ValidationError, errorMessage } from '@/lib/errors';
@@ -209,7 +209,27 @@ export async function enqueueJob(
     if (!existing) throw new Error(`Job ${values.taskKey} disappeared while it was being queued.`);
     return { job: existing, created: false };
   };
-  return ctx ? ctx.db(insertOrFind) : withSystem(insertOrFind);
+  const queued = await (ctx ? ctx.db(insertOrFind) : withSystem(insertOrFind));
+  // Tell this process's worker once the job is visible, so an idle worker need not poll often.
+  if (queued.created) await afterCommit(() => wakeWorker());
+  return queued;
+}
+
+/** Make the in-process worker look at the queue now (no-op when it is not running). */
+export function wakeWorker(): void {
+  queue().worker?.wake();
+}
+
+/** When the earliest queued job of the given types becomes due, or null when none is queued. */
+async function nextDueAt(types: string[]): Promise<Date | null> {
+  if (types.length === 0) return null;
+  return withSystem(async (tx) => {
+    const [row] = await tx
+      .select({ runAt: sql<Date | string | null>`min(${jobs.runAt})` })
+      .from(jobs)
+      .where(and(eq(jobs.status, 'queued'), inArray(jobs.type, types)));
+    return row?.runAt ? new Date(row.runAt) : null;
+  });
 }
 
 /* ───────────── running ───────────── */
@@ -657,8 +677,15 @@ export async function runPendingJobs(opts: RunOptions = {}): Promise<number> {
 export interface WorkerOptions {
   /** Jobs run at once. Default 2. */
   concurrency?: number;
-  /** Idle wait between looks at the queue. Default 1 s. */
+  /** Shortest wait between looks at the queue. Default 1 s. */
   pollMs?: number;
+  /**
+   * Longest wait while nothing is queued or due. Default 10 min. New jobs queued in this
+   * process wake the worker at once, so a long idle wait costs nothing and lets a hosted
+   * database that suspends when unused stay asleep. Use a short value when another process
+   * queues jobs for this worker.
+   */
+  maxIdleMs?: number;
   leaseMs?: number;
   heartbeatMs?: number;
   types?: string[];
@@ -673,6 +700,7 @@ export function startWorker(opts: WorkerOptions = {}): boolean {
   if (q.worker) return false;
   const concurrency = Math.max(1, Math.trunc(opts.concurrency ?? 2));
   const pollMs = Math.max(10, opts.pollMs ?? 1000);
+  const maxIdleMs = Math.max(pollMs, opts.maxIdleMs ?? Number(process.env.WORKER_MAX_IDLE_MS ?? 10 * MINUTE));
   const rt = runtimeOf(opts, newWorkerId());
 
   let wakeUp: (() => void) | null = null;
@@ -720,7 +748,19 @@ export function startWorker(opts: WorkerOptions = {}): boolean {
       }
       // Look again at once after claiming with a slot still free; otherwise wait for the poll
       // interval or for a running job to finish, whichever comes first.
-      if (!state.stopping && !(claimedAny && state.active.size < concurrency)) await idle(pollMs);
+      if (!state.stopping && !(claimedAny && state.active.size < concurrency)) {
+        let wait = pollMs;
+        if (!claimedAny && state.active.size === 0) {
+          // Nothing to do: sleep until the next queued job is due (or a new one wakes us).
+          try {
+            const due = await nextDueAt(eligibleTypes(rt));
+            wait = due ? Math.min(Math.max(due.getTime() - rt.clock().getTime(), pollMs), maxIdleMs) : maxIdleMs;
+          } catch {
+            wait = Math.min(30_000, maxIdleMs);
+          }
+        }
+        await idle(wait);
+      }
     }
     await Promise.allSettled([...state.active]);
   };
