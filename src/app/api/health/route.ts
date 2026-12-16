@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { getEngine } from '@/db/client';
 import { appSecretSource } from '@/lib/crypto';
 import { env } from '@/lib/env';
+import { resolveFfmpegPath } from '@/server/media/video/ffmpeg';
 import { isWorkerRunning, registeredJobTypes, storageDriverName } from '@/server/core';
 
 // Always answered live: a cached health check would be worse than none.
@@ -46,8 +47,8 @@ async function checkDatabase(): Promise<DatabaseStatus> {
   }
 }
 
-/** True when `<ffmpegPath> -version` starts and exits cleanly within the time limit. */
-function probeFfmpeg(): Promise<boolean> {
+/** True when `<ffmpeg> -version` starts and exits cleanly within the time limit. */
+function probeFfmpeg(bin: string): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
     let settled = false;
     const finish = (detected: boolean) => {
@@ -56,7 +57,7 @@ function probeFfmpeg(): Promise<boolean> {
       clearTimeout(timer);
       resolve(detected);
     };
-    const child = spawn(env.ffmpegPath, ['-version'], { stdio: 'ignore', shell: false });
+    const child = spawn(bin, ['-version'], { stdio: 'ignore', shell: false });
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
       finish(false);
@@ -69,10 +70,12 @@ function probeFfmpeg(): Promise<boolean> {
 const probeCache = globalThis as unknown as { __studioFfmpegProbe?: { at: number; path: string; detected: Promise<boolean> } };
 
 function ffmpegDetected(): Promise<boolean> {
+  // The same binary the renderer runs: FFMPEG_PATH, else ffmpeg on PATH, else the Nix store.
+  const bin = resolveFfmpegPath();
   const cached = probeCache.__studioFfmpegProbe;
-  if (cached && cached.path === env.ffmpegPath && Date.now() - cached.at < FFMPEG_CACHE_MS) return cached.detected;
-  const detected = probeFfmpeg();
-  probeCache.__studioFfmpegProbe = { at: Date.now(), path: env.ffmpegPath, detected };
+  if (cached && cached.path === bin && Date.now() - cached.at < FFMPEG_CACHE_MS) return cached.detected;
+  const detected = probeFfmpeg(bin);
+  probeCache.__studioFfmpegProbe = { at: Date.now(), path: bin, detected };
   return detected;
 }
 

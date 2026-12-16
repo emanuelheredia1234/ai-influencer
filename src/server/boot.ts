@@ -47,6 +47,15 @@ async function run(opts: BootOptions): Promise<BootReport> {
     return report;
   }
 
+  // The worker starts before the sample is seeded. Seeding can take many minutes against a
+  // remote database, and real workspaces' jobs must not wait for it. An unscoped worker skips
+  // the jobs of a sample that is still being seeded (core jobs, claimNext), so the two do not
+  // interfere.
+  if (opts.worker ?? env.runWorker) {
+    report.worker = startWorker() ? 'started' : 'already_running';
+    console.log(`[boot] worker ${report.worker}`);
+  }
+
   if (opts.demo ?? env.seedDemo) {
     try {
       const demo = await ensureDemoWorkspace();
@@ -56,11 +65,6 @@ async function run(opts: BootOptions): Promise<BootReport> {
       report.demo = 'failed';
       console.error(`[boot] demo workspace could not be prepared: ${errorMessage(error)}`);
     }
-  }
-
-  if (opts.worker ?? env.runWorker) {
-    report.worker = startWorker() ? 'started' : 'already_running';
-    console.log(`[boot] worker ${report.worker}`);
   }
   return report;
 }

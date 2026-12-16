@@ -7,6 +7,8 @@
  * (moov) in front of the media, and no edit list.
  */
 import { execFile } from 'node:child_process';
+import { accessSync, constants as fsConstants, readdirSync, statSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -79,8 +81,84 @@ export interface FfmpegInfo {
 const cache = new Map<string, { at: number; info: FfmpegInfo }>();
 const FAILURE_TTL_MS = 30_000;
 
+export interface FfmpegLookup {
+  env?: { PATH?: string };
+  /** True when the path is an executable file. */
+  isExecutable?: (path: string) => boolean;
+  /** Entries of a directory, or [] when it cannot be read. */
+  listDir?: (dir: string) => string[];
+}
+
+const NIX_STORE = '/nix/store';
+/** Nix store entries that hold the FFmpeg binaries, for example `<hash>-ffmpeg-7.1.1-bin`. */
+const NIX_FFMPEG = /^[0-9a-z]{32}-ffmpeg(?:-full|-headless)?-(\d+(?:\.\d+)*)-bin$/;
+
+function isExecutableFile(path: string): boolean {
+  try {
+    if (!statSync(path).isFile()) return false;
+    accessSync(path, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readDir(dir: string): string[] {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
+function compareVersions(a: string, b: string): number {
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+/**
+ * Where to find FFmpeg when nothing names it: `ffmpeg` on PATH, else the newest FFmpeg in the
+ * Nix store. Replit installs the `.replit` Nix packages into the store of a published app but
+ * does not always put them on its PATH, so the store is the fallback. Null when neither has one.
+ */
+export function discoverFfmpeg(lookup: FfmpegLookup = {}): string | null {
+  const env = lookup.env ?? process.env;
+  const isExecutable = lookup.isExecutable ?? isExecutableFile;
+  const listDir = lookup.listDir ?? readDir;
+
+  for (const dir of (env.PATH ?? '').split(delimiter)) {
+    if (!dir) continue;
+    const candidate = join(dir, 'ffmpeg');
+    if (isExecutable(candidate)) return candidate;
+  }
+
+  const found = listDir(NIX_STORE)
+    .map((name) => ({ name, version: NIX_FFMPEG.exec(name)?.[1] }))
+    .filter((entry): entry is { name: string; version: string } => entry.version !== undefined)
+    .sort((a, b) => compareVersions(b.version, a.version) || a.name.localeCompare(b.name));
+  for (const entry of found) {
+    const candidate = join(NIX_STORE, entry.name, 'bin', 'ffmpeg');
+    if (isExecutable(candidate)) return candidate;
+  }
+  return null;
+}
+
+const discovery = globalThis as unknown as { __studioFfmpegDiscovered?: string | null };
+
+/**
+ * The FFmpeg binary to run: the argument, else `FFMPEG_PATH`, else what `discoverFfmpeg` finds
+ * (looked up once per process), else plain `ffmpeg` so the error message names it.
+ */
 export function resolveFfmpegPath(explicit?: string): string {
-  return explicit?.trim() || process.env.FFMPEG_PATH?.trim() || 'ffmpeg';
+  const named = explicit?.trim() || process.env.FFMPEG_PATH?.trim();
+  if (named) return named;
+  if (discovery.__studioFfmpegDiscovered === undefined) discovery.__studioFfmpegDiscovered = discoverFfmpeg();
+  return discovery.__studioFfmpegDiscovered ?? 'ffmpeg';
 }
 
 /**
