@@ -65,6 +65,9 @@ export function pdfSegments(doc: PdfExtraction, opts: SegmentOptions = {}): Loca
   const maxSegments = opts.maxSegments ?? DEFAULT_MAX_SEGMENTS;
   const out: LocatedSegment[] = [];
   for (const page of doc.pages) {
+    // A scanned page is flagged for the owner, never cited: the little text it has (a page
+    // stamp, a scanner footer) is not the page's content.
+    if (page.looksScanned) continue;
     let block: PdfLine[] = [];
     let blockStart = 0;
     const flush = () => {

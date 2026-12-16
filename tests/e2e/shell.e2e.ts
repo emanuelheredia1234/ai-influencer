@@ -113,7 +113,13 @@ export default async function shellSpec({ baseUrl, browser }: E2EContext): Promi
     }
 
     // An address that does not exist under /app keeps the console frame around the 404.
-    await page.goto(`${baseUrl}/app/no-such-section`);
+    // It answers HTTP 404, which the browser itself logs as a failed resource load: that one
+    // expected line is not an error of the page.
+    const seen = phone.errors.length;
+    const missing = await page.goto(`${baseUrl}/app/no-such-section`);
+    check(missing?.status() === 404, `An unknown console address answered HTTP ${missing?.status()}, not 404.`);
+    const expected404 = (line: string) => line.includes('/app/no-such-section: Failed to load resource') && line.includes('404');
+    phone.errors.splice(seen, phone.errors.length - seen, ...phone.errors.slice(seen).filter((line) => !expected404(line)));
     check((await heading(page)) === 'Nothing here', 'An unknown console address does not show the console 404 page.');
     check(await bar.isVisible(), 'The console 404 page lost the navigation.');
   }

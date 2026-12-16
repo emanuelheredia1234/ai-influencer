@@ -5,6 +5,7 @@ import { getOptionalCtx } from '@/server/core';
 import { ActionForm, Callout, SubmitButton, TextField } from '@/ui';
 import { signInAction } from '../actions';
 import { safeNextPath } from '../_lib/next-path';
+import { NO_WORKSPACE_MESSAGE, signedInWithoutWorkspace } from '../_lib/no-workspace';
 import { signupState } from '../_lib/signup';
 
 export const metadata: Metadata = { title: 'Sign in' };
@@ -21,6 +22,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Search
   const next = safeNextPath(first(params.next));
   if (await getOptionalCtx()) redirect(next);
   const signup = await signupState();
+  const noWorkspace = await signedInWithoutWorkspace();
 
   return (
     <>
@@ -30,6 +32,12 @@ export default async function LoginPage({ searchParams }: { searchParams: Search
       {first(params.notice) === 'account-exists' ? (
         <Callout tone="info" className="mt-4" title="You already have an account">
           The invitation was added to it. Sign in with that account&rsquo;s password to open the workspace.
+        </Callout>
+      ) : null}
+
+      {noWorkspace ? (
+        <Callout tone="held" className="mt-4" title="No workspace to open">
+          {NO_WORKSPACE_MESSAGE}
         </Callout>
       ) : null}
 

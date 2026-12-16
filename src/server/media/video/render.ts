@@ -37,7 +37,11 @@ export interface RenderOptions {
   ffmpegPath?: string;
   /** Parent directory for the temporary render directory. Default: the system temp directory. */
   workDir?: string;
-  /** Hard limit for the whole render. Default: 2 minutes plus 20 times the clip length. */
+  /**
+   * Hard limit for the render once it runs. Default: 2 minutes plus 20 times the clip length.
+   * Time spent waiting behind another render is not counted; cancel through `signal` to give up
+   * on a render that is still waiting.
+   */
   timeoutMs?: number;
 }
 
@@ -96,13 +100,39 @@ function copyImages(images: Uint8Array[]): Uint8Array[] {
 // One render at a time per process: a render uses about 700 MB between Node and FFmpeg.
 let queue: Promise<unknown> = Promise.resolve();
 
+/**
+ * Run `task` once every render queued before it has ended. A render that is cancelled while it
+ * waits rejects at once with `aborted` and never starts; the renders behind it still wait
+ * for the one actually running, not for the cancelled one.
+ */
 function inTurn<T>(signal: AbortSignal | undefined, task: () => Promise<T>): Promise<T> {
-  const run = queue.then(() => {
-    if (signal?.aborted) throw new MediaError('aborted', 'The render was cancelled.');
+  const aborted = () => new MediaError('aborted', 'The render was cancelled.');
+  let started = false;
+  const turn = queue.then(() => {
+    if (signal?.aborted) throw aborted();
+    started = true;
     return task();
   });
-  queue = run.catch(() => undefined);
-  return run;
+  queue = turn.catch(() => undefined);
+  if (!signal) return turn;
+  return new Promise<T>((resolve, reject) => {
+    // Once the task has started, runRender handles the signal itself (it stops FFmpeg first).
+    const onAbort = () => {
+      if (!started) reject(aborted());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    turn.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
 }
 
 /**

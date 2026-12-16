@@ -94,8 +94,12 @@ export function isPublicAddress(address: string): boolean {
     const v6 = parsed as ipaddr.IPv6;
     // ::ffff:127.0.0.1 is 127.0.0.1.
     if (v6.isIPv4MappedAddress()) return isPublicAddress(v6.toIPv4Address().toString());
-    // Everything that is not plain unicast is refused: loopback, link-local, unique-local,
-    // multicast, and the ranges that embed an IPv4 address (NAT64, 6to4, Teredo).
+    // Only global unicast (2000::/3) can be public. That alone refuses the deprecated
+    // IPv4-compatible range ::/96 (::127.0.0.1, ::a9fe:a9fe), which ipaddr.js labels 'unicast'.
+    const first = v6.parts[0] ?? 0;
+    if ((first & 0xe000) !== 0x2000) return false;
+    // Within it, everything that is not plain unicast is refused: documentation, and the
+    // ranges that embed an IPv4 address (NAT64, 6to4, Teredo).
     return v6.range() === 'unicast';
   }
   // IPv4 'unicast' excludes 0/8, loopback, private, link-local (169.254/16, cloud metadata),

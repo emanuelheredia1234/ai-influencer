@@ -9,6 +9,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fontsDir } from './paths';
+import { cleanForFont, readFontCoverage } from './workers/glyphs';
 import type { FontFace } from './workers/protocol';
 
 export const FONT_SANS = 'Studio Sans';
@@ -38,4 +39,25 @@ export function assertFontsPresent(): void {
     // The comment keeps the Next.js build from tracing the whole project for this runtime path.
     if (!existsSync(/* turbopackIgnore: true */ full)) throw new Error(`Font file is missing: ${full}. The fonts ship in assets/fonts; set ASSETS_DIR if assets live elsewhere.`);
   }
+}
+
+const coverageCache = new Map<string, Set<number>>();
+
+/**
+ * Code points a font family can draw, read from the first face of that family (the same
+ * choice the renderer makes in ./workers/draw.ts). Cached per process.
+ */
+export function fontCoverage(alias: string): Set<number> {
+  const known = coverageCache.get(alias);
+  if (known) return known;
+  const face = FONT_FACES.find((f) => f.alias === alias);
+  if (!face) throw new Error(`Unknown font family: ${alias}`);
+  const covered = readFontCoverage(fontPath(face.file));
+  coverageCache.set(alias, covered);
+  return covered;
+}
+
+/** Distinct characters of `text` that the family can neither draw nor replace with a plain equivalent. */
+export function charactersMissingFrom(text: string, alias: string): string[] {
+  return cleanForFont(text, fontCoverage(alias)).dropped;
 }

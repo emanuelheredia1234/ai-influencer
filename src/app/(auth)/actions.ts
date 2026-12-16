@@ -11,6 +11,7 @@ import {
   clearSessionCookie,
   createSession,
   destroySession,
+  listMemberships,
   parseForm,
   previewInvite,
   registerAccount,
@@ -20,6 +21,7 @@ import {
 } from '@/server/core';
 import { clientKeyFrom } from './_lib/client-key';
 import { safeNextPath } from './_lib/next-path';
+import { NO_WORKSPACE_MESSAGE } from './_lib/no-workspace';
 
 /** Start a session for someone who has just proven who they are, replacing any earlier one. */
 async function startSession(userId: string, workspaceId?: string): Promise<void> {
@@ -38,11 +40,18 @@ const signInSchema = z.object({
 /**
  * Sign in. Wrong email and wrong password give the same message (from `authenticate`), and
  * repeated failures are refused for a while per email and per caller address.
+ *
+ * An account with no workspace left (removed from its last one) gets a plain answer instead
+ * of a session: the console needs a workspace, and would only send the person back here.
+ * This is checked after the password, so it tells nothing to someone who does not know it.
  */
 export async function signInAction(_previous: ActionResult<null> | null, formData: FormData): Promise<ActionResult<null>> {
   return runAction(async () => {
     const input = parseForm(signInSchema, formData);
     const user = await authenticate(input.email, input.password, { clientKey: clientKeyFrom(await headers()) });
+    if ((await listMemberships(user.id)).length === 0) {
+      throw new AppError('no_workspace', NO_WORKSPACE_MESSAGE, 403);
+    }
     await startSession(user.id);
     redirect(safeNextPath(input.next));
   });

@@ -8,6 +8,7 @@ import type { RelRect } from '@/db/types';
 import { ValidationError } from '@/lib/errors';
 import { canonicalJson } from '@/lib/hash';
 import { buildCues, type CaptionCue } from '../captions';
+import { charactersMissingFrom, FONT_MONO, FONT_SANS } from '../fonts';
 import { assertDecodableImage } from '../image';
 import type { BrandColors, ResolvedBackground, ResolvedImageLayer, ResolvedScene, ResolvedSpec, SceneMotion } from '../workers/protocol';
 import { ENCODE } from './ffmpeg';
@@ -18,7 +19,7 @@ export const VIDEO_WIDTH = 1080;
 export const VIDEO_HEIGHT = 1920;
 export const VIDEO_FPS = 30;
 /** Bump when the drawing or the encode changes in a way that changes the output. */
-export const RENDERER_VERSION = 'canvas-pipe/1';
+export const RENDERER_VERSION = 'canvas-pipe/2';
 
 /** ARCHITECTURE §13 tokens, plus the paper, marker and pen colors frames need. */
 export const DEFAULT_BRAND: BrandColors = {
@@ -199,6 +200,16 @@ const text = (value: string | undefined): string | undefined => {
   return trimmed ? trimmed : undefined;
 };
 
+function assertDrawable(value: string, family: string, field: string, what: string): void {
+  const missing = charactersMissingFrom(value, family);
+  if (!missing.length) return;
+  const list = missing.slice(0, 12).join(' ');
+  throw new ValidationError(
+    `The video spec is not valid: ${field} uses ${missing.length === 1 ? 'a character' : 'characters'} the video fonts cannot draw (${list}). ${what} must appear on every frame in full, so write it in Latin letters (the bundled fonts cover Latin scripts only).`,
+    { issues: [{ path: field, message: `characters the video fonts cannot draw: ${list}` }] },
+  );
+}
+
 /**
  * Validate a spec and apply the defaults. Throws a ValidationError that names the field, or a
  * MediaError when an image cannot be used.
@@ -222,6 +233,15 @@ export function resolveVideoSpec(input: VideoSpec): ResolvedVideo {
   const thumbnailScene = spec.thumbnailScene ?? 0;
   if (thumbnailScene >= spec.scenes.length) {
     throw new ValidationError(`The video spec is not valid: thumbnailScene is ${thumbnailScene}, but there are only ${spec.scenes.length} scenes.`);
+  }
+
+  // The disclosure and the presenter plate must be on the frame exactly as written
+  // (REQUIREMENTS C6). Text elsewhere may lose a character the fonts lack, with a warning;
+  // these may not, or the label could end up partly or entirely blank.
+  assertDrawable(spec.disclosure.label, FONT_SANS, 'disclosure.label', 'The disclosure label');
+  if (spec.presenter) {
+    assertDrawable(spec.presenter.name, FONT_SANS, 'presenter.name', 'The presenter name');
+    if (spec.presenter.badge) assertDrawable(spec.presenter.badge, FONT_MONO, 'presenter.badge', 'The presenter badge');
   }
 
   const brand: BrandColors = { ...DEFAULT_BRAND, ...Object.fromEntries(Object.entries(spec.brand ?? {}).filter(([, v]) => v !== undefined)) };

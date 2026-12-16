@@ -14,7 +14,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { parentPort, workerData } from 'node:worker_threads';
 import { createCanvas, loadImage, type Image } from '@napi-rs/canvas';
-import { registerFonts, Stage } from './draw';
+import { DisclosureFitError, registerFonts, Stage } from './draw';
 import type { VideoWorkerData, VideoWorkerMessage, WorkerFailure } from './protocol';
 
 class Failure extends Error {
@@ -143,6 +143,8 @@ async function main(): Promise<void> {
       error:
         error instanceof Failure
           ? error.failure
+          : error instanceof DisclosureFitError
+            ? { code: 'render_failed', message: error.message }
           : { code: 'render_failed', message: 'The video frames could not be drawn.', detail: error instanceof Error ? error.message : String(error) },
     });
   }

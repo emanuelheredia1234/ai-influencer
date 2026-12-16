@@ -79,10 +79,21 @@ function uniqueName(name: string, taken: Set<string>): string {
   return candidate;
 }
 
-/** The names the entries will get in the archive, in order. */
+/**
+ * The names the entries will get in the archive, in order. Unique ignoring letter case, and no
+ * file gets a path that another entry uses as a folder ("notes" next to "notes/today.txt"
+ * becomes "notes (2)"), since unzip tools cannot create both.
+ */
 export function zipEntryNames(entries: readonly Pick<ZipEntry, 'name'>[]): string[] {
+  const sanitized = entries.map((entry) => sanitizeZipName(entry.name));
+  // Folders are reserved up front. Renaming only ever changes the last part of a path, so
+  // the folders of every entry stay as they are.
   const taken = new Set<string>();
-  return entries.map((entry) => uniqueName(sanitizeZipName(entry.name), taken));
+  for (const name of sanitized) {
+    const parts = name.split('/');
+    for (let i = 1; i < parts.length; i++) taken.add(parts.slice(0, i).join('/').toLowerCase());
+  }
+  return sanitized.map((name) => uniqueName(name, taken));
 }
 
 function clampDate(date: Date): Date {

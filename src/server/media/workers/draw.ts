@@ -169,6 +169,27 @@ function ellipsize(g: Ctx, text: string, maxWidth: number): string {
   return `${out}...`;
 }
 
+/** The disclosure label may not be cut short (REQUIREMENTS C6); thrown when it cannot be drawn in full. */
+export class DisclosureFitError extends Error {}
+
+const DISCLOSURE = { maxPx: 34, minPx: 24, maxLines: 3, lineHeight: 1.25 } as const;
+
+/**
+ * Largest size at which the whole disclosure label fits: one line if possible, else wrapped
+ * onto up to three. Never ellipsized. The schema's 80 characters always fit in three lines at
+ * the smallest size; anything that does not is refused rather than drawn incomplete.
+ */
+function fitDisclosure(g: Ctx, label: string, maxWidth: number): Fit {
+  for (let maxLines = 1; maxLines <= DISCLOSURE.maxLines; maxLines++) {
+    for (let px = DISCLOSURE.maxPx; px >= DISCLOSURE.minPx; px -= 2) {
+      g.font = font(px, 700, SANS);
+      const lines = wrapText(g, label, maxWidth).filter((line) => line.length > 0);
+      if (lines.length <= maxLines) return { px, lines, lineHeight: Math.round(px * DISCLOSURE.lineHeight) };
+    }
+  }
+  throw new DisclosureFitError('The disclosure label is too long to be shown in full on the video. Shorten it.');
+}
+
 /* ───────────── stage ───────────── */
 
 interface CaptionLayout {
@@ -258,38 +279,41 @@ export class Stage {
   /* ── persistent overlay: disclosure label + presenter plate ── */
 
   private buildOverlay(): { canvas: Canvas; x: number; y: number; bottom: number } {
-    const pillH = 64;
     const plateH = 54;
     const gap = 14;
     const pad = 16; // room for the shadow
     const hasPlate = Boolean(this.spec.presenter);
+    const maxText = this.column.width - 52;
+    const scratch = this.context(createCanvas(8, 8));
+
+    // Disclosure label: always drawn in full. It wraps onto more lines rather than being cut
+    // short, because the end of a label is often the part that matters ("... AI presenter").
+    const label = this.clean(this.spec.disclosureLabel, SANS);
+    const fit = fitDisclosure(scratch, label, maxText);
+    const pillH = fit.lines.length === 1 ? 64 : fit.lines.length * fit.lineHeight + 28;
     const canvas = createCanvas(this.column.width + pad * 2, pillH + (hasPlate ? gap + plateH : 0) + pad * 2);
     const g = this.context(canvas);
-    const maxText = this.column.width - 52;
-
-    // Disclosure label
-    const label = this.clean(this.spec.disclosureLabel, SANS);
-    const px = fitLines(g, [label], maxText, 34, 24, 700, SANS);
-    g.font = font(px, 700, SANS);
-    const shown = ellipsize(g, label, maxText);
-    const pillW = Math.ceil(g.measureText(shown).width) + 52;
+    g.font = font(fit.px, 700, SANS);
+    const pillW = Math.ceil(Math.max(...fit.lines.map((line) => g.measureText(line).width))) + 52;
+    const radius = Math.min(pillH / 2, 32);
     g.save();
     g.shadowColor = 'rgba(0,0,0,0.35)';
     g.shadowBlur = 12;
     g.shadowOffsetY = 2;
     g.beginPath();
-    g.roundRect(pad, pad, pillW, pillH, pillH / 2);
+    g.roundRect(pad, pad, pillW, pillH, radius);
     g.fillStyle = rgba(this.brand.ink, 0.9);
     g.fill();
     g.restore();
     g.lineWidth = 2;
     g.strokeStyle = 'rgba(255,255,255,0.55)';
     g.beginPath();
-    g.roundRect(pad + 1, pad + 1, pillW - 2, pillH - 2, pillH / 2);
+    g.roundRect(pad + 1, pad + 1, pillW - 2, pillH - 2, radius - 1);
     g.stroke();
     g.fillStyle = '#FFFFFF';
     g.textBaseline = 'middle';
-    g.fillText(shown, pad + 26, pad + pillH / 2 + 2);
+    const firstLineY = pad + pillH / 2 - ((fit.lines.length - 1) * fit.lineHeight) / 2 + 2;
+    fit.lines.forEach((line, i) => g.fillText(line, pad + 26, firstLineY + i * fit.lineHeight));
 
     // Presenter name plate
     if (this.spec.presenter) {
