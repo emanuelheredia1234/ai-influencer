@@ -1,0 +1,266 @@
+/**
+ * Shared JSON shapes and string unions stored in the database.
+ * This file is the data contract between domains: change it deliberately.
+ */
+
+export type Role = 'owner' | 'editor' | 'viewer';
+
+/** How a number on the dashboard was obtained (REQUIREMENTS A6). */
+export type EvidenceLabel = 'observed' | 'self_reported' | 'modeled' | 'unknown';
+
+/** Where in a source a fact was found (page, section or timestamp). */
+export interface Locator {
+  page?: number;
+  section?: string;
+  selector?: string;
+  line?: number;
+  timestampMs?: number;
+  url?: string;
+}
+
+export type ConsentMode = 'opt_in' | 'opt_out';
+export type ConsentState = 'granted' | 'declined' | 'unset';
+
+export interface RetentionRules {
+  clicksDays: number;
+  eventsDays: number;
+  sessionsDays: number;
+  customerEmailDays: number;
+  paymentPayloadDays: number;
+}
+
+export interface WorkspaceSettings {
+  currency: string;
+  timezone: string;
+  consentMode: ConsentMode;
+  attributionWindowDays: number;
+  attributionRuleVersion: string;
+  /** Assumed processing fee per paid order, used (and labeled "modeled") until the provider reports the real fee. */
+  assumedFeeMinorPerOrder: number;
+  /** Estimated maximum cost reserved per finished clip before a render starts. */
+  assumedClipCostMinor: number;
+  /** Fixed monthly tools commitment counted against the operating limit. */
+  sharedToolsMinorPerMonth: number;
+  /** Hard monthly ceiling on costs the app can authorize. */
+  monthlyCapMinor: number;
+  noAds: boolean;
+  downloadLinkTtlMinutes: number;
+  retention: RetentionRules;
+  /** Approved public hosts for page imports. Empty = any public host (still SSRF-guarded). */
+  allowedImportHosts: string[];
+  disclosure: { adLabelTemplate: string; aiPresenterLabel: string };
+}
+
+export const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings = {
+  currency: 'USD',
+  timezone: 'America/Denver',
+  consentMode: 'opt_out',
+  attributionWindowDays: 7,
+  attributionRuleVersion: 'last-click-7d.v1',
+  assumedFeeMinorPerOrder: 65,
+  assumedClipCostMinor: 250,
+  sharedToolsMinorPerMonth: 3000,
+  monthlyCapMinor: 9900,
+  noAds: true,
+  downloadLinkTtlMinutes: 60,
+  retention: {
+    clicksDays: 400,
+    eventsDays: 400,
+    sessionsDays: 400,
+    customerEmailDays: 730,
+    paymentPayloadDays: 400,
+  },
+  allowedImportHosts: [],
+  disclosure: { adLabelTemplate: 'Ad for {product}', aiPresenterLabel: 'AI presenter' },
+};
+
+/* ───────────────────────── evidence ───────────────────────── */
+
+export type ProductMode = 'promotion' | 'creation';
+export type ProductKind = 'document' | 'software' | 'physical' | 'affiliate' | 'concept';
+export type CommercialRelationship = 'seller_owned' | 'affiliate' | 'sponsored' | 'none';
+export type ProductHealth = 'current' | 'changed' | 'failed' | 'overdue';
+
+export type ClaimKind =
+  | 'content'
+  | 'feature'
+  | 'price'
+  | 'outcome'
+  | 'personal_experience'
+  | 'testimonial'
+  | 'comparison'
+  | 'other';
+
+export type ClaimDisposition =
+  | 'use'
+  | 'show_example'
+  | 'remove'
+  | 'rewrite'
+  | 'needs_review';
+
+export interface AudienceNote {
+  text: string;
+  /** Audience assumptions are hypotheses until evidence exists (REQUIREMENTS E2). */
+  isHypothesis: boolean;
+}
+
+export interface FieldEvidence {
+  sourceVersionId: string;
+  locator: Locator;
+  excerpt: string;
+}
+
+export interface AllowedPreview {
+  /** Page numbers of the paid file that may appear in public renders. */
+  pages: number[];
+  assetIds: string[];
+  note?: string;
+}
+
+export interface ConflictValue {
+  label: string;
+  value: string;
+  sourceVersionId?: string;
+  locator?: Locator;
+  excerpt?: string;
+}
+
+export interface InjectionFlag {
+  locator: Locator;
+  excerpt: string;
+  pattern: string;
+}
+
+export interface DetectedPrice {
+  amountMinor: number;
+  currency: string;
+  locator: Locator;
+  excerpt: string;
+  confidence: 'high' | 'medium' | 'low';
+}
+
+/* ───────────────────────── creative ───────────────────────── */
+
+export type PrimaryOutcome = 'sales' | 'subscriptions' | 'leads' | 'traffic' | 'awareness';
+export type CreativeAngle = 'product_tour' | 'worked_example' | 'objection' | 'custom';
+export type PresenterArchetype = 'organizer' | 'explainer' | 'skeptic' | 'custom';
+
+export interface RelRect {
+  /** All values are fractions (0..1) of the source image. */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface StoryboardScene {
+  id: string;
+  startMs: number;
+  endMs: number;
+  /** What appears on screen (human description). */
+  onScreen: string;
+  /** Spoken line or caption. */
+  line: string;
+  visual: {
+    kind: 'sample_page' | 'title_card' | 'offer_card' | 'screen_capture' | 'presenter_card';
+    /** Must reference an asset that is approved for public renders. */
+    assetId?: string;
+    page?: number;
+    crop?: RelRect;
+    highlight?: RelRect & { label?: string };
+    handwriting?: { text: string; x: number; y: number }[];
+    zoom?: 'in' | 'out' | 'none';
+  };
+  /** Claims this scene relies on. Every referenced claim must be approved. */
+  claimIds: string[];
+  /** True when the line or card states the price (blocked while price copy is suppressed). */
+  showsPrice?: boolean;
+}
+
+export interface CampaignPlan {
+  priorities: { title: string; reason: string; estimatedCostMinor: number }[];
+  costCeilingMinor: number;
+  reason: string;
+  stopDate: string;
+}
+
+export interface ChecklistItem {
+  key: string;
+  label: string;
+  status: 'pending' | 'pass' | 'fail' | 'na';
+  note?: string;
+  automated?: boolean;
+}
+
+/* ───────────────────────── distribution ───────────────────────── */
+
+export type Channel = 'tiktok' | 'instagram' | 'youtube' | 'owned_web' | 'email';
+
+export interface PublicationDisclosure {
+  /** Fictional / AI presenter disclosed on the platform and on screen. */
+  aiGenerated: boolean;
+  /** Commercial relationship disclosed (own brand or paid partnership). */
+  commercial: 'own_brand' | 'paid_partnership' | 'affiliate' | 'none';
+  onScreenLabel: string;
+  affiliateExplanation?: string;
+}
+
+export interface AccountCapabilities {
+  /** Direct publishing is enabled only after a proven test on this account (REQUIREMENTS D1). */
+  directPublish?: { provenAt: string; publicationId: string; verifiedBy: string };
+  scheduling?: { provenAt: string; publicationId: string };
+  lastTest?: { at: string; ok: boolean; note?: string };
+}
+
+/* ───────────────────────── traffic ───────────────────────── */
+
+export interface UtmFields {
+  source: string;
+  medium: string;
+  campaign: string;
+  content?: string;
+}
+
+export interface LandingContent {
+  headline: string;
+  subhead?: string;
+  /** Section order. The page test compares orders of sample and headline (REQUIREMENTS X2). */
+  order: ('headline' | 'sample' | 'contents' | 'cta' | 'faq')[];
+  bullets: { text: string; claimId?: string }[];
+  sampleAssetIds: string[];
+  sampleCaption?: string;
+  ctaLabel: string;
+  showPrice: boolean;
+  deliveryNote?: string;
+  faq: { q: string; a: string; claimId?: string }[];
+}
+
+export interface ExperimentResult {
+  control: { exposures: number; orders: number; rate: number };
+  variant: { exposures: number; orders: number; rate: number };
+  absoluteDiff: number;
+  ci95: [number, number];
+  pValue: number;
+  refunds: { control: number; variant: number };
+  pageErrors: { control: number; variant: number };
+  computedAt: string;
+}
+
+/* ───────────────────────── operations ───────────────────────── */
+
+export type WorkflowName =
+  | 'coordinator'
+  | 'product_research'
+  | 'creative'
+  | 'distribution'
+  | 'measurement'
+  | 'quality'
+  | 'commerce'
+  | 'security'
+  | 'system';
+
+export type ActorType = 'user' | 'system' | 'ai' | 'webhook' | 'public';
+
+export type JobCategory = 'marketing' | 'essential';
+
+export type AttentionKind = 'held' | 'review' | 'done' | 'info';
