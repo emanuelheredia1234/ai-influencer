@@ -1,2 +1,91 @@
 /** Public API of the creative domain. Other domains import from here only. */
-export {};
+export {
+  createCampaign,
+  createCreative,
+  defaultPlan,
+  getCampaign,
+  getCreative,
+  listCampaigns,
+  listCreatives,
+  setCampaignStatus,
+  type CampaignDetail,
+  type CampaignSummary,
+  type CreateCampaignInput,
+  type CreateCreativeInput,
+  type CreativeSummary,
+} from './campaigns';
+export {
+  affordableCount,
+  approvePresenterVersion,
+  createPresenter,
+  createPresenterVersion,
+  decideAssignment,
+  getPresenter,
+  getPresenterVersion,
+  listAssignments,
+  listPresenters,
+  presenterRights,
+  presenterVersionHash,
+  proposePresenters,
+  retirePresenter,
+  saveAssignment,
+  PROPOSAL_COUNTS,
+  type AssignmentInput,
+  type CreatePresenterInput,
+  type PresenterProfileInput,
+  type PresenterRights,
+  type PresenterSummary,
+  type ProposalCount,
+  type ProposeResult,
+} from './presenters';
+export {
+  approveScript,
+  diffLines,
+  draftScript,
+  editScript,
+  followOfferVersion,
+  getScriptRevision,
+  latestApprovedRevision,
+  listScriptRevisions,
+  regenerateDraft,
+  rejectScript,
+  requestDraft,
+  scriptTextOf,
+  scriptGateProblems,
+  type GateProblem,
+  type ScriptEdit,
+} from './scripts';
+export {
+  approveRender,
+  cancelRender,
+  getRender,
+  latestApprovedRender,
+  listRenders,
+  rejectRender,
+  requestRender,
+  setVideoRendererOverride,
+  withdrawStaleRenders,
+  type ApprovedRender,
+  type RenderRequestResult,
+} from './renders';
+export { getQualityReview, HUMAN_ITEMS, runQualityCheck, setChecklistItem } from './quality';
+export { buildExport, getExport, listExports, type ExportManifest, type ExportPackage } from './exports';
+export { costsByCreative, type CreativeCost } from './costs';
+export { ctxFromSessionToken, parseRange, serveMedia, serveSceneStill, type MediaResponse } from './media-serving';
+export { queueRegenerations } from './jobs';
+export {
+  ANGLE_LABEL,
+  characterRevisionLabel,
+  disclosureFor,
+  FICTIONAL_BADGE,
+  PRESENTER_TEMPLATES,
+  type Assignment,
+  type Campaign,
+  type Creative,
+  type Presenter,
+  type PresenterTemplate,
+  type PresenterVersion,
+  type QualityReview,
+  type Render,
+  type ScriptRevision,
+} from './types';

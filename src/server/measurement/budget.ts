@@ -1,0 +1,237 @@
+/**
+ * Budget view (REQUIREMENTS B1, B2, B4, B5, B6, B7, Q4).
+ *
+ * The month's operating limit with what is committed against it, the reservations behind it,
+ * what the ceiling covers and what is listed separately, the monthly ledger and break-even.
+ * The limit itself lives in core (approveBudget / reserveCost); this module only reads it.
+ */
+import type { EvidenceLabel } from '@/db/types';
+import { formatMoney } from '@/lib/money';
+import { formatPeriod, nextPeriod } from '@/lib/time';
+import { getBudgetSummary, listReservations, requireRole, type BudgetSummary, type Ctx, type CostReservation } from '@/server/core';
+import { monthlyLedger, salesSummary, type MonthlyLedger } from '@/server/commerce';
+import { breakEven, budgetTiles, type BreakEven } from './calc';
+import { resolvePeriod } from './month';
+
+export interface CeilingLine {
+  key: string;
+  title: string;
+  /** Amount this month (minor units, positive magnitude); null when the studio cannot know it. */
+  amountMinor: number | null;
+  note: string;
+  evidence: EvidenceLabel;
+}
+
+export interface ReservationView {
+  id: string;
+  purpose: string;
+  status: CostReservation['status'];
+  estimateMaxMinor: number;
+  actualMinor: number | null;
+  /** What it holds against the limit now: the estimate while active, the bill once settled, nothing once released. */
+  committedMinor: number;
+  provider: string | null;
+  campaignId: string | null;
+  creativeId: string | null;
+  createdAt: Date;
+  settledAt: Date | null;
+}
+
+export interface BudgetView {
+  period: string;
+  periodLabel: string;
+  currency: string;
+  budget: BudgetSummary | null;
+  tiles: {
+    capMinor: number;
+    fixedMinor: number;
+    /** Reserved + spent + model usage. */
+    workMinor: number;
+    uncommittedMinor: number;
+    overMinor: number;
+    /** Finished clips paid for this month (settled reservations with a bill). */
+    settledClips: number;
+  } | null;
+  reservations: ReservationView[];
+  /** What the hard ceiling covers. */
+  covered: CeilingLine[];
+  /** What is shown separately so the owner knows the ceiling does not include it (B1). */
+  separate: CeilingLine[];
+  ledger: MonthlyLedger;
+  breakEven:
+    | (BreakEven & {
+        priceEvidence: EvidenceLabel;
+        feeEvidence: EvidenceLabel;
+        basis: string;
+      })
+    | null;
+  breakEvenMissing: string | null;
+  next: {
+    period: string;
+    periodLabel: string;
+    budget: BudgetSummary | null;
+    suggestedCapMinor: number;
+    suggestedFixedMinor: number;
+  };
+  rules: string[];
+}
+
+function reservationView(r: CostReservation): ReservationView {
+  return {
+    id: r.id,
+    purpose: r.purpose,
+    status: r.status,
+    estimateMaxMinor: r.estimateMaxMinor,
+    actualMinor: r.actualMinor,
+    committedMinor: r.status === 'active' ? r.estimateMaxMinor : r.status === 'settled' ? (r.actualMinor ?? 0) : 0,
+    provider: r.provider,
+    campaignId: r.campaignId,
+    creativeId: r.creativeId,
+    createdAt: r.createdAt,
+    settledAt: r.settledAt,
+  };
+}
+
+function lineOf(ledger: MonthlyLedger, currency: string, kind: string): { minor: number; label: EvidenceLabel } | null {
+  const block = ledger.currencies.find((c) => c.currency === currency);
+  const line = block?.lines.find((l) => l.kind === kind);
+  return line ? { minor: Math.abs(line.amountMinor), label: line.label } : null;
+}
+
+/** The budget page of a month (default: the current month). */
+export async function budgetView(ctx: Ctx, period?: string | null): Promise<BudgetView> {
+  requireRole(ctx, 'viewer');
+  const month = resolvePeriod(ctx, period);
+  const settings = ctx.workspace.settings;
+  const budget = await getBudgetSummary(ctx, month);
+  const reservations = budget ? (await listReservations(ctx, month)).map(reservationView) : [];
+  const ledger = await monthlyLedger(ctx, month);
+  const currency = (budget?.currency ?? settings.currency).toUpperCase();
+  const following = nextPeriod(month);
+  const nextBudget = await getBudgetSummary(ctx, following);
+
+  const tiles = budget
+    ? {
+        ...budgetTiles(budget),
+        settledClips: reservations.filter((r) => r.status === 'settled' && (r.actualMinor ?? 0) > 0).length,
+      }
+    : null;
+
+  const fees = lineOf(ledger, currency, 'processing_fee');
+  const refunds = lineOf(ledger, currency, 'refund');
+  const adSpend = lineOf(ledger, currency, 'ad_spend');
+  const production = lineOf(ledger, currency, 'production');
+  const shared = lineOf(ledger, currency, 'shared_tools');
+
+  const covered: CeilingLine[] = [
+    {
+      key: 'fixed',
+      title: 'Fixed tools',
+      amountMinor: budget?.fixedMinor ?? null,
+      note: 'Committed when the month is approved.',
+      evidence: budget ? 'observed' : 'unknown',
+    },
+    {
+      key: 'production',
+      title: 'Production (clips, renders, voice)',
+      amountMinor: budget ? budget.reservedMinor + budget.spentMinor : null,
+      note: 'Reserved at its maximum before each job starts, then settled at the actual bill.',
+      evidence: budget ? 'observed' : 'unknown',
+    },
+    {
+      key: 'ai',
+      title: 'Model usage',
+      amountMinor: budget?.aiMinor ?? null,
+      note: 'Recorded for every model call, rounded up to whole cents.',
+      evidence: budget ? 'observed' : 'unknown',
+    },
+  ];
+  const separate: CeilingLine[] = [
+    {
+      key: 'fees',
+      title: 'Sales fees',
+      amountMinor: fees?.minor ?? null,
+      note: 'Charged by the payment provider on each paid order.',
+      evidence: fees?.label ?? 'unknown',
+    },
+    {
+      key: 'refunds',
+      title: 'Refunds',
+      amountMinor: refunds?.minor ?? null,
+      note: 'Returned to buyers; recorded by refund ID.',
+      evidence: refunds?.label ?? 'unknown',
+    },
+    {
+      key: 'taxes',
+      title: 'Taxes',
+      amountMinor: null,
+      note: 'Not tracked by the studio. Ask your accountant.',
+      evidence: 'unknown',
+    },
+    {
+      key: 'labor',
+      title: 'Labor',
+      amountMinor: null,
+      note: 'Your time and any help you pay for are not recorded here.',
+      evidence: 'unknown',
+    },
+    {
+      key: 'ads',
+      title: 'Ad spend',
+      amountMinor: adSpend?.minor ?? (settings.noAds ? 0 : null),
+      note: settings.noAds ? 'No ads in this workspace’s plan.' : 'Billed by the ad platform, outside this limit.',
+      evidence: adSpend?.label ?? (settings.noAds ? 'observed' : 'unknown'),
+    },
+  ];
+
+  // B5: price from this month's paid orders; fee is the workspace's assumed fee per order.
+  const sales = await salesSummary(ctx, { period: month });
+  const home = sales.byCurrency.find((f) => f.currency.toUpperCase() === currency);
+  let breakEvenView: BudgetView['breakEven'] = null;
+  let breakEvenMissing: string | null = null;
+  const operatingMinor = budget ? budget.fixedMinor + budget.spentMinor + budget.aiMinor : shared || production ? (shared?.minor ?? 0) + (production?.minor ?? 0) : null;
+  if (!home || home.paidOrders === 0) {
+    breakEvenMissing = 'No paid orders this month, so the price per order is not observed yet.';
+  } else if (operatingMinor === null) {
+    breakEvenMissing = 'No operating costs are recorded for this month.';
+  } else {
+    const priceMinor = Math.round(home.grossMinor / home.paidOrders);
+    breakEvenView = {
+      ...breakEven({
+        priceMinor,
+        feeMinor: settings.assumedFeeMinorPerOrder,
+        operatingMinor,
+      }),
+      priceEvidence: 'observed',
+      feeEvidence: 'modeled',
+      basis: `Average paid price ${formatMoney(priceMinor, currency)} less the assumed ${formatMoney(settings.assumedFeeMinorPerOrder, currency)} fee per order; operating costs are fixed tools plus production and model usage this month.`,
+    };
+  }
+
+  return {
+    period: month,
+    periodLabel: formatPeriod(month),
+    currency,
+    budget,
+    tiles,
+    reservations,
+    covered,
+    separate,
+    ledger,
+    breakEven: breakEvenView,
+    breakEvenMissing,
+    next: {
+      period: following,
+      periodLabel: formatPeriod(following),
+      budget: nextBudget,
+      suggestedCapMinor: budget?.capMinor ?? settings.monthlyCapMinor,
+      suggestedFixedMinor: budget?.fixedMinor ?? settings.sharedToolsMinorPerMonth,
+    },
+    rules: [
+      'A job that costs money reserves its maximum cost before it starts, counting every other active reservation.',
+      'Each reservation is settled against the actual bill. New paid work is held if a quote or a bill is missing.',
+      'Keep the uncommitted amount free: start with screen captures, captions and cleared sound; save avatar or generative footage for tests with a specific purpose.',
+      'A future month has no budget until the owner approves one.',
+    ],
+  };
+}

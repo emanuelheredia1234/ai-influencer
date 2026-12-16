@@ -14,7 +14,7 @@ import { isActivePath } from './nav-items';
 export function MoreSheet({ children, activeHrefs }: { children: ReactNode; activeHrefs: readonly string[] }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-  const pathname = usePathname();
+  const pathname = usePathname() ?? '';
   const active = activeHrefs.some((href) => isActivePath(pathname, href));
 
   // Following a link in the sheet changes the path: close the sheet behind it.

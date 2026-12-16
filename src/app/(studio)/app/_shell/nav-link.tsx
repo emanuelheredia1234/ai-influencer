@@ -38,7 +38,7 @@ const ACTIVE: Record<NavLinkProps['variant'], string> = {
 
 /** A navigation link that knows whether it points at the current page. */
 export function NavLink({ href, label, icon, variant, badge = 0, badgeLabel = 'need attention' }: NavLinkProps) {
-  const active = isActivePath(usePathname(), href);
+  const active = isActivePath(usePathname() ?? '', href);
   const count = badge > 99 ? '99+' : String(badge);
   return (
     <Link href={href} aria-current={active ? 'page' : undefined} className={cx(BASE[variant], active ? ACTIVE[variant] : IDLE[variant])}>
