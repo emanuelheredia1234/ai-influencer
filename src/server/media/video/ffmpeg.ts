@@ -36,23 +36,35 @@ export interface EncodeJob {
   fps: number;
   durationMs: number;
   outFile: string;
+  /**
+   * The soundtrack: a 16-bit PCM WAV, 48 kHz stereo (see ./audio). Padded with silence to the
+   * video's length, or cut there. Absent: a generated silent track.
+   */
+  audioFile?: string;
 }
 
 /**
- * The complete FFmpeg argument list: raw RGBA frames on stdin, a generated silent stereo track,
- * one MP4 out. Nothing typed by a person ever goes into these arguments.
+ * The complete FFmpeg argument list: raw RGBA frames on stdin, the soundtrack file or a
+ * generated silent stereo track, one MP4 out. Nothing typed by a person ever goes into these
+ * arguments.
  */
 export function buildEncodeArgs(job: EncodeJob): string[] {
   const seconds = (job.durationMs / 1000).toFixed(3);
+  const audioInput = job.audioFile
+    ? // Input 1: the soundtrack, read as WAV whatever its name.
+      ['-f', 'wav', '-i', job.audioFile]
+    : // Input 1: silence. Uploaders expect an audio stream even when nobody speaks.
+      ['-f', 'lavfi', '-t', seconds, '-i', `anullsrc=channel_layout=stereo:sample_rate=${ENCODE.audioSampleRate}`];
   return [
     '-hide_banner', '-loglevel', 'error', '-nostats', '-nostdin', '-y',
     // Input 0: frames from the canvas.
     '-f', 'rawvideo', '-pix_fmt', 'rgba', '-video_size', `${job.width}x${job.height}`, '-framerate', String(job.fps), '-i', 'pipe:0',
-    // Input 1: silence. Uploaders expect an audio stream even when nobody speaks.
-    '-f', 'lavfi', '-t', seconds, '-i', `anullsrc=channel_layout=stereo:sample_rate=${ENCODE.audioSampleRate}`,
+    ...audioInput,
     // Canvas pixels are full-range sRGB. Convert with the BT.709 matrix explicitly; the default
     // conversion uses BT.601 and shifts the brand colors on HD players.
     '-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p',
+    // A soundtrack shorter than the video ends in silence rather than leaving the track short.
+    ...(job.audioFile ? ['-af', 'apad'] : []),
     '-map', '0:v', '-map', '1:a', '-t', seconds,
     '-c:v', ENCODE.videoCodec, '-preset', ENCODE.preset, '-crf', String(ENCODE.crf),
     '-profile:v', ENCODE.profile, '-level:v', ENCODE.level, '-pix_fmt', ENCODE.pixelFormat,
@@ -83,6 +95,8 @@ const FAILURE_TTL_MS = 30_000;
 
 export interface FfmpegLookup {
   env?: { PATH?: string };
+  /** The app's root folder, where node_modules lives. Default: the working directory. */
+  appRoot?: string;
   /** True when the path is an executable file. */
   isExecutable?: (path: string) => boolean;
   /** Entries of a directory, or [] when it cannot be read. */
@@ -122,9 +136,13 @@ function compareVersions(a: string, b: string): number {
 }
 
 /**
- * Where to find FFmpeg when nothing names it: `ffmpeg` on PATH, else the newest FFmpeg in the
- * Nix store. Replit installs the `.replit` Nix packages into the store of a published app but
- * does not always put them on its PATH, so the store is the fallback. Null when neither has one.
+ * Where to find FFmpeg when nothing names it, in this order:
+ * 1. `ffmpeg` on PATH (a developer machine, the Replit workspace);
+ * 2. the static build that the optional `ffmpeg-static` package downloads into node_modules
+ *    when the app's packages are installed (a published Replit app, whose PATH may not hold the
+ *    Nix packages);
+ * 3. the newest FFmpeg in the Nix store.
+ * Null when none has one.
  */
 export function discoverFfmpeg(lookup: FfmpegLookup = {}): string | null {
   const env = lookup.env ?? process.env;
@@ -136,6 +154,10 @@ export function discoverFfmpeg(lookup: FfmpegLookup = {}): string | null {
     const candidate = join(dir, 'ffmpeg');
     if (isExecutable(candidate)) return candidate;
   }
+
+  // Not imported: bundlers rewrite the package's own path lookup, so read its fixed location.
+  const bundled = join(lookup.appRoot ?? process.cwd(), 'node_modules', 'ffmpeg-static', 'ffmpeg');
+  if (isExecutable(bundled)) return bundled;
 
   const found = listDir(NIX_STORE)
     .map((name) => ({ name, version: NIX_FFMPEG.exec(name)?.[1] }))

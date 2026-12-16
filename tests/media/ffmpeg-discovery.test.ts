@@ -7,6 +7,7 @@ const HASH_B = 'b'.repeat(32);
 function lookup(opts: { path?: string; executables: string[]; store?: string[] }) {
   return {
     env: { PATH: opts.path ?? '' },
+    appRoot: '/app',
     isExecutable: (candidate: string) => opts.executables.includes(candidate),
     listDir: (dir: string) => (dir === '/nix/store' ? (opts.store ?? []) : []),
   };
@@ -43,6 +44,22 @@ describe('discoverFfmpeg', () => {
       }),
     );
     expect(found).toBe(`/nix/store/${HASH_A}-ffmpeg-6.1.1-bin/bin/ffmpeg`);
+  });
+
+  it('uses the bundled static build before the Nix store when PATH has none', () => {
+    const found = discoverFfmpeg(
+      lookup({
+        path: '/usr/bin',
+        executables: ['/app/node_modules/ffmpeg-static/ffmpeg', `/nix/store/${HASH_B}-ffmpeg-7.1.1-bin/bin/ffmpeg`],
+        store: [`${HASH_B}-ffmpeg-7.1.1-bin`],
+      }),
+    );
+    expect(found).toBe('/app/node_modules/ffmpeg-static/ffmpeg');
+  });
+
+  it('still prefers ffmpeg on PATH over the bundled build', () => {
+    const found = discoverFfmpeg(lookup({ path: '/usr/bin', executables: ['/usr/bin/ffmpeg', '/app/node_modules/ffmpeg-static/ffmpeg'] }));
+    expect(found).toBe('/usr/bin/ffmpeg');
   });
 
   it('returns null when there is no FFmpeg anywhere', () => {
