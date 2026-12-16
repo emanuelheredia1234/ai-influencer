@@ -214,6 +214,8 @@ export const experiments = pgTable(
     sampleSizePerArm: integer('sample_size_per_arm').notNull(),
     maxDurationDays: integer('max_duration_days').notNull(),
     purchaseWindowDays: integer('purchase_window_days').notNull().default(7),
+    /** Pause the test when clicks arrive but no page events have been seen for this long (X4). */
+    trackingLossMinutes: integer('tracking_loss_minutes').notNull().default(120),
     estimatedCostMinor: integer('estimated_cost_minor').notNull().default(0),
     status: text('status')
       .$type<'draft' | 'running' | 'paused' | 'waiting_window' | 'ready_to_decide' | 'decided' | 'rolled_back'>()
@@ -259,6 +261,14 @@ export const attributions = pgTable(
     variantVersionId: text('variant_version_id'),
     /** Why the order is linked or unlinked, in plain words. */
     reason: text('reason').notNull(),
+    /**
+     * Machine reason: `last_click` / `profile_click` when linked; `no_session`,
+     * `no_eligible_click`, `consent_declined` or `outside_window` when unlinked.
+     */
+    reasonCode: text('reason_code')
+      .$type<'last_click' | 'profile_click' | 'no_session' | 'no_eligible_click' | 'consent_declined' | 'outside_window'>()
+      .notNull()
+      .default('no_session'),
     createdAt: createdAt(),
   },
   (t) => [

@@ -572,6 +572,7 @@ CREATE TABLE "attributions" (
 	"experiment_id" text,
 	"variant_version_id" text,
 	"reason" text NOT NULL,
+	"reason_code" text DEFAULT 'no_session' NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 
@@ -613,6 +614,7 @@ CREATE TABLE "experiments" (
 	"sample_size_per_arm" integer NOT NULL,
 	"max_duration_days" integer NOT NULL,
 	"purchase_window_days" integer DEFAULT 7 NOT NULL,
+	"tracking_loss_minutes" integer DEFAULT 120 NOT NULL,
 	"estimated_cost_minor" integer DEFAULT 0 NOT NULL,
 	"status" text DEFAULT 'draft' NOT NULL,
 	"pause_reason" text,
@@ -786,6 +788,12 @@ CREATE TABLE "orders" (
 	"product_id" text NOT NULL,
 	"offer_version_id" text NOT NULL,
 	"landing_page_id" text,
+	"landing_page_version_id" text,
+	"link_id" text,
+	"click_id" text,
+	"campaign_id" text,
+	"creative_id" text,
+	"checkout_expires_at" timestamp with time zone,
 	"amount_minor" integer NOT NULL,
 	"currency" text NOT NULL,
 	"status" text DEFAULT 'pending' NOT NULL,

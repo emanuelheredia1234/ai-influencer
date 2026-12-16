@@ -15,33 +15,44 @@ import {
  * (see src/db/client.ts) and the app reports that on Settings → Connections.
  */
 
-let installedSecret: string | null = null;
-let secretSource: 'env' | 'fallback' | 'test' | null = null;
+// Kept on globalThis: Next.js loads this module once per route bundle, while the database
+// bootstrap that installs the fallback secret runs once per process.
+const secretState = ((globalThis as unknown as { __studioAppSecret?: SecretState }).__studioAppSecret ??= {
+  secret: null,
+  source: null,
+  keys: new Map<string, Buffer>(),
+});
+
+interface SecretState {
+  secret: string | null;
+  source: 'env' | 'fallback' | 'test' | null;
+  keys: Map<string, Buffer>;
+}
 
 export function setAppSecret(secret: string, source: 'env' | 'fallback' | 'test'): void {
   if (secret.length < 16) throw new Error('APP_SECRET must be at least 16 characters.');
-  installedSecret = secret;
-  secretSource = source;
-  keyCache.clear();
+  secretState.secret = secret;
+  secretState.source = source;
+  secretState.keys.clear();
 }
 
 export function appSecretSource(): 'env' | 'fallback' | 'test' | null {
-  if (secretSource) return secretSource;
+  if (secretState.source) return secretState.source;
   return process.env.APP_SECRET ? 'env' : null;
 }
 
 function rootSecret(): string {
-  if (installedSecret) return installedSecret;
+  if (secretState.secret) return secretState.secret;
   const env = process.env.APP_SECRET;
   if (env && env.length >= 16) {
-    installedSecret = env;
-    secretSource = 'env';
+    secretState.secret = env;
+    secretState.source = 'env';
     return env;
   }
   throw new Error('App secret is not initialized. Set APP_SECRET or open the database first.');
 }
 
-const keyCache = new Map<string, Buffer>();
+const keyCache = secretState.keys;
 
 /** Derive an independent 32-byte key per purpose so one leaked use cannot forge another. */
 function derivedKey(purpose: string): Buffer {
