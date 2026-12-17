@@ -81,7 +81,8 @@ function TraceStep({ children, paid, delay }: { children: ReactNode; paid?: bool
 }
 
 /** The no-keys note: shown with the doors from 640 px, after the illustration on a phone. Offered only while sign-up is open. */
-const NO_KEYS_NOTE = 'No API keys needed to start. Built-in simulators stand in for publishing, payments, the language model and email until you connect your own accounts.';
+const NO_KEYS_NOTE =
+  'No API keys needed to start. Built-in simulators stand in for publishing, payments, the language model, email and the realistic AI presenter until you connect your own accounts.';
 
 /** The stage's backdrop from 640 px: a rounded panel with a fine dot grid that holds the phone and the trace together. */
 const STAGE_BACKDROP =

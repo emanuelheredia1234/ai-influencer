@@ -9,7 +9,7 @@ import { createCanvas as createCanvas2, loadImage } from "@napi-rs/canvas";
 // src/server/media/workers/draw.ts
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { createCanvas, GlobalFonts } from "@napi-rs/canvas";
+import { createCanvas, GlobalFonts, ImageData } from "@napi-rs/canvas";
 
 // src/server/media/workers/glyphs.ts
 import { readFileSync } from "node:fs";
@@ -143,6 +143,40 @@ function cleanForFont(input, coverage2) {
   return { text: out, dropped: [...dropped] };
 }
 
+// src/server/media/workers/timeline.ts
+function sceneTimings(durationsMs, fps) {
+  let clockMs = 0;
+  let frame = 0;
+  const timings = durationsMs.map((durationMs) => {
+    clockMs += durationMs;
+    const endFrame = Math.round(clockMs * fps / 1e3);
+    const timing = { startFrame: frame, frames: Math.max(1, endFrame - frame) };
+    frame = timing.startFrame + timing.frames;
+    return timing;
+  });
+  return { timings, totalFrames: frame };
+}
+function crossfadeFrameCount(crossfadeMs, fps, timings) {
+  const shortest = Math.min(...timings.map((t) => t.frames));
+  return Math.max(0, Math.min(Math.round(crossfadeMs * fps / 1e3), Math.floor(shortest / 2)));
+}
+function middleFrame(timing, crossfadeFrames) {
+  return timing.startFrame + Math.min(timing.frames - 1, Math.max(crossfadeFrames, Math.floor(timing.frames / 2)));
+}
+function framePlan(frame, timings, crossfadeFrames) {
+  let index = timings.findIndex((t) => frame < t.startFrame + t.frames);
+  if (index < 0) index = timings.length - 1;
+  const local = frame - timings[index].startFrame;
+  if (index > 0 && local < crossfadeFrames) {
+    const previous = index - 1;
+    return [
+      { scene: previous, local: frame - timings[previous].startFrame, alpha: 1 },
+      { scene: index, local, alpha: (local + 1) / (crossfadeFrames + 1) }
+    ];
+  }
+  return [{ scene: index, local, alpha: 1 }];
+}
+
 // src/server/media/workers/draw.ts
 var SAFE = { top: 200, bottom: 400, left: 64, right: 136 };
 var SANS = "Studio Sans";
@@ -266,9 +300,13 @@ var Stage = class {
   brand;
   column;
   overlay;
+  /** Drawn instead of `overlay` while a presenter clip is on screen (the same one when the badge already fits). */
+  clipOverlay;
   captions;
   slots = [null, null];
   slotCanvases = [];
+  /** The current frame of a scene's presenter clip; two in turn, like the content layers. */
+  clipSlots = [null, null];
   constructor(spec, images) {
     this.spec = spec;
     this.images = images;
@@ -278,19 +316,12 @@ var Stage = class {
     this.fps = spec.fps;
     const columnWidth = spec.width - SAFE.left - SAFE.right;
     this.column = { left: SAFE.left, width: columnWidth, center: SAFE.left + columnWidth / 2 };
-    let clockMs = 0;
-    let frame = 0;
-    this.timings = spec.scenes.map((scene) => {
-      clockMs += scene.durationMs;
-      const endFrame = Math.round(clockMs * spec.fps / 1e3);
-      const timing = { startFrame: frame, frames: Math.max(1, endFrame - frame) };
-      frame = timing.startFrame + timing.frames;
-      return timing;
-    });
-    this.totalFrames = frame;
-    const shortest = Math.min(...this.timings.map((t) => t.frames));
-    this.crossfadeFrames = Math.max(0, Math.min(Math.round(spec.crossfadeMs * spec.fps / 1e3), Math.floor(shortest / 2)));
-    this.overlay = this.buildOverlay();
+    const { timings, totalFrames } = sceneTimings(spec.scenes.map((scene) => scene.durationMs), spec.fps);
+    this.timings = timings;
+    this.totalFrames = totalFrames;
+    this.crossfadeFrames = crossfadeFrameCount(spec.crossfadeMs, spec.fps, timings);
+    this.overlay = this.buildOverlay(spec.presenter);
+    this.clipOverlay = spec.clipPresenter ? this.buildOverlay(spec.clipPresenter) : this.overlay;
     this.captions = spec.scenes.map((scene) => this.layoutCaptions(scene));
   }
   context(canvas) {
@@ -308,11 +339,11 @@ var Stage = class {
     return cleaned.text;
   }
   /* ── persistent overlay: disclosure label + presenter plate ── */
-  buildOverlay() {
+  buildOverlay(presenter) {
     const plateH = 54;
     const gap = 14;
     const pad = 16;
-    const hasPlate = Boolean(this.spec.presenter);
+    const hasPlate = Boolean(presenter);
     const maxText = this.column.width - 52;
     const scratch = this.context(createCanvas(8, 8));
     const label = this.clean(this.spec.disclosureLabel, SANS);
@@ -341,10 +372,10 @@ var Stage = class {
     g.textBaseline = "middle";
     const firstLineY = pad + pillH / 2 - (fit.lines.length - 1) * fit.lineHeight / 2 + 2;
     fit.lines.forEach((line, i) => g.fillText(line, pad + 26, firstLineY + i * fit.lineHeight));
-    if (this.spec.presenter) {
+    if (presenter) {
       const y2 = pad + pillH + gap;
-      const name = this.clean(this.spec.presenter.name, SANS);
-      const badge = this.spec.presenter.badge ? this.clean(this.spec.presenter.badge, MONO).toUpperCase() : "";
+      const name = this.clean(presenter.name, SANS);
+      const badge = presenter.badge ? this.clean(presenter.badge, MONO).toUpperCase() : "";
       g.font = font(28, 700, SANS);
       const nameShown = ellipsize(g, name, maxText * 0.55);
       const nameW = g.measureText(nameShown).width;
@@ -679,10 +710,53 @@ var Stage = class {
     this.slots[slot] = layer;
     return layer;
   }
+  /** The frame of a scene's presenter clip handed over last, if it is still held. */
+  clipFrame(sceneIndex) {
+    const held = this.clipSlots[sceneIndex % 2];
+    return held && held.index === sceneIndex ? held.canvas : null;
+  }
+  /**
+   * Hand over the current frame of a scene's presenter clip: RGBA, width × height, already
+   * scaled and cropped to the frame. It is drawn by every `drawFrame` until the next one.
+   */
+  setClipFrame(sceneIndex, rgba2) {
+    const expected = this.width * this.height * 4;
+    if (rgba2.byteLength !== expected) throw new Error(`A presenter clip frame must be ${expected} bytes of RGBA; got ${rgba2.byteLength}.`);
+    const slot = sceneIndex % 2;
+    const held = this.clipSlots[slot] ??= { index: sceneIndex, canvas: createCanvas(this.width, this.height) };
+    held.index = sceneIndex;
+    const pixels = new Uint8ClampedArray(rgba2.buffer, rgba2.byteOffset, rgba2.byteLength);
+    held.canvas.getContext("2d").putImageData(new ImageData(pixels, this.width, this.height), 0, 0);
+  }
+  /** True when the scene shows a presenter clip. */
+  showsClip(sceneIndex) {
+    return Boolean(this.spec.scenes[sceneIndex]?.video);
+  }
+  /**
+   * How many frames of its clip a presenter scene shows: its own frames, plus the fade into the
+   * next scene. When the next scene shows a clip too, the clip holds its last frame under that
+   * fade instead, so only one clip is ever being decoded.
+   */
+  clipFramesNeeded(sceneIndex) {
+    const timing = this.timings[sceneIndex];
+    const next = this.spec.scenes[sceneIndex + 1];
+    return timing.frames + (next && !next.video ? this.crossfadeFrames : 0);
+  }
+  /** What frame `frame` shows, in drawing order (see ./timeline). */
+  framePlan(frame) {
+    return framePlan(frame, this.timings, this.crossfadeFrames);
+  }
+  /** A presenter scene's caption has no gaps between cues: each one stays until the next begins. */
+  clipCaption(sceneIndex, localFrame) {
+    const localMs = localFrame * 1e3 / this.fps;
+    let shown;
+    for (const layout of this.captions[sceneIndex]) if (!shown || localMs >= layout.startMs) shown = layout;
+    return shown;
+  }
   drawScene(g, sceneIndex, localFrame, alpha) {
     const scene = this.spec.scenes[sceneIndex];
     const timing = this.timings[sceneIndex];
-    const layer = this.layer(sceneIndex);
+    const picture = (scene.video ? this.clipFrame(sceneIndex) : null) ?? this.layer(sceneIndex).canvas;
     const clipFrames = timing.frames + this.crossfadeFrames;
     const linear = Math.min(1, Math.max(0, localFrame / Math.max(1, clipFrames - 1)));
     const p = (1 - Math.cos(Math.PI * linear)) / 2;
@@ -700,30 +774,32 @@ var Stage = class {
     const dw = this.width * zoom;
     const dh = this.height * zoom;
     g.globalAlpha = alpha;
-    g.drawImage(layer.canvas, -(dw - this.width) / 2, -(dh - this.height) * anchorY, dw, dh);
-    const localMs = localFrame * 1e3 / this.fps;
-    const caption = this.captions[sceneIndex].find((c) => localMs >= c.startMs && localMs < c.endMs);
-    if (caption) this.drawCaption(g, caption);
+    g.drawImage(picture, -(dw - this.width) / 2, -(dh - this.height) * anchorY, dw, dh);
+    if (!scene.video) {
+      const localMs = localFrame * 1e3 / this.fps;
+      const caption = this.captions[sceneIndex].find((c) => localMs >= c.startMs && localMs < c.endMs);
+      if (caption) this.drawCaption(g, caption);
+    }
     g.globalAlpha = 1;
   }
-  /** Draw frame `frame` (0-based) of the whole video onto `g`. */
+  /**
+   * Draw frame `frame` (0-based) of the whole video onto `g`. A presenter scene on the frame
+   * needs its clip frame handed over first (`setClipFrame`).
+   */
   drawFrame(g, frame) {
-    let index = this.timings.findIndex((t) => frame < t.startFrame + t.frames);
-    if (index < 0) index = this.timings.length - 1;
-    const local = frame - this.timings[index].startFrame;
-    if (index > 0 && local < this.crossfadeFrames) {
-      const previous = index - 1;
-      this.drawScene(g, previous, frame - this.timings[previous].startFrame, 1);
-      this.drawScene(g, index, local, (local + 1) / (this.crossfadeFrames + 1));
-    } else {
-      this.drawScene(g, index, local, 1);
+    const plan = this.framePlan(frame);
+    for (const step of plan) this.drawScene(g, step.scene, step.local, step.alpha);
+    const own = plan[plan.length - 1];
+    if (this.showsClip(own.scene)) {
+      const caption = this.clipCaption(own.scene, own.local);
+      if (caption) this.drawCaption(g, caption);
     }
-    g.drawImage(this.overlay.canvas, this.overlay.x, this.overlay.y);
+    const overlay = plan.some((step) => this.showsClip(step.scene)) ? this.clipOverlay : this.overlay;
+    g.drawImage(overlay.canvas, overlay.x, overlay.y);
   }
   /** A frame in the middle of a scene, fully faded in (used for stills and thumbnails). */
   middleFrameOf(sceneIndex) {
-    const timing = this.timings[sceneIndex];
-    return timing.startFrame + Math.min(timing.frames - 1, Math.max(this.crossfadeFrames, Math.floor(timing.frames / 2)));
+    return middleFrame(this.timings[sceneIndex], this.crossfadeFrames);
   }
   newFrameCanvas() {
     const canvas = createCanvas(this.width, this.height);
@@ -760,8 +836,211 @@ async function decodeImages(images) {
   }
   return out;
 }
+var ClipReader = class {
+  constructor(o) {
+    this.o = o;
+    this.frameBytes = o.width * o.height * 4;
+  }
+  o;
+  child = null;
+  stdout = null;
+  ended = false;
+  exited = Promise.resolve();
+  stderr = "";
+  queue = [];
+  partial = null;
+  filled = 0;
+  waiter = null;
+  last = null;
+  closed = false;
+  frameBytes;
+  /** Frames taken so far. */
+  delivered = 0;
+  start() {
+    const { width, height, fps, frames } = this.o;
+    const matrix = this.o.matrix ? `:in_color_matrix=${this.o.matrix}` : "";
+    const args = [
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-nostats",
+      "-nostdin",
+      // Only the local file, read as MP4 whatever is inside it.
+      "-protocol_whitelist",
+      "file",
+      "-f",
+      "mp4",
+      "-i",
+      this.o.file,
+      "-an",
+      "-sn",
+      "-dn",
+      // The clip's own time zero is the scene's first frame.
+      "-vf",
+      `fps=${fps}:start_time=0,scale=${width}:${height}:force_original_aspect_ratio=increase:flags=bicubic${matrix},crop=${width}:${height},format=rgba`,
+      "-frames:v",
+      String(frames),
+      "-f",
+      "rawvideo",
+      "-pix_fmt",
+      "rgba",
+      "pipe:1"
+    ];
+    const child = spawn(this.o.ffmpegPath, args, { stdio: ["ignore", "pipe", "pipe"] });
+    this.child = child;
+    this.stdout = child.stdout;
+    this.exited = new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        this.ended = true;
+        if (child.pid) post({ type: "decoder_exit", pid: child.pid });
+        this.wake();
+        resolve();
+      };
+      child.once("close", finish);
+      child.once("error", (error) => {
+        this.stderr = `${this.stderr}${error.code ?? error.message}`.slice(-2e3);
+        finish();
+      });
+    });
+    child.stdout.on("data", (chunk) => this.take(chunk));
+    const end = () => {
+      this.ended = true;
+      this.wake();
+    };
+    child.stdout.once("end", end);
+    child.stdout.once("close", end);
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk) => {
+      this.stderr = (this.stderr + chunk).slice(-2e3);
+    });
+    if (child.pid) post({ type: "decoder", pid: child.pid });
+  }
+  /** Cut the decoder's output into whole frames. */
+  take(chunk) {
+    let at = 0;
+    while (at < chunk.length) {
+      const frame = this.partial ??= Buffer.allocUnsafe(this.frameBytes);
+      const n = Math.min(this.frameBytes - this.filled, chunk.length - at);
+      chunk.copy(frame, this.filled, at, at + n);
+      this.filled += n;
+      at += n;
+      if (this.filled === this.frameBytes) {
+        this.queue.push(frame);
+        this.partial = null;
+        this.filled = 0;
+      }
+    }
+    if (this.queue.length >= 2) this.stdout?.pause();
+    this.wake();
+  }
+  wake() {
+    const waiter = this.waiter;
+    this.waiter = null;
+    waiter?.();
+  }
+  /** The next whole frame, or null once the decoder has no more (a partial last frame is dropped). */
+  async nextFrame() {
+    for (; ; ) {
+      const frame = this.queue.shift();
+      if (frame) {
+        if (this.queue.length < 2 && !this.ended) this.stdout?.resume();
+        return frame;
+      }
+      if (this.ended) return null;
+      this.stdout?.resume();
+      await new Promise((resolve) => {
+        this.waiter = resolve;
+      });
+    }
+  }
+  /**
+   * The clip's frame for frame `local` of its scene, and whether it is a new one. Throws when
+   * the clip has no frame at all.
+   */
+  async frameAt(local) {
+    if (!this.child && !this.closed) this.start();
+    let fresh = false;
+    const want = Math.min(local, this.o.frames - 1);
+    while (this.delivered <= want && !this.closed) {
+      const frame = await this.nextFrame();
+      if (!frame) break;
+      this.last = frame;
+      this.delivered++;
+      fresh = true;
+    }
+    if (!this.last) {
+      await this.close();
+      throw new Failure("render_failed", `${this.o.label} could not be decoded. Generate the clip again or check that it is a playable MP4.`, this.stderr.trim().split("\n").slice(-4).join(" | "));
+    }
+    if (this.delivered >= this.o.frames || this.ended && this.queue.length === 0) await this.close();
+    return { rgba: this.last, fresh };
+  }
+  /** Stop the decoder (if it still runs) and wait until it has exited. */
+  async close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.queue.length = 0;
+    this.partial = null;
+    if (this.child && this.child.exitCode === null && this.child.signalCode === null) this.child.kill("SIGKILL");
+    this.stdout?.destroy();
+    await this.exited;
+  }
+};
+var ClipFrames = class {
+  constructor(data, stage) {
+    this.data = data;
+    this.stage = stage;
+  }
+  data;
+  stage;
+  readers = /* @__PURE__ */ new Map();
+  /** Hand the stage the clip frames that frame `frame` shows (decoders start and stop with their scenes). */
+  async prepare(frame) {
+    for (const step of this.stage.framePlan(frame)) {
+      if (!this.stage.showsClip(step.scene)) continue;
+      let reader = this.readers.get(step.scene);
+      if (!reader) {
+        const scene = this.data.spec.scenes[step.scene];
+        const file = scene.video ? this.data.clipFiles?.[scene.video.clip] : void 0;
+        if (!file) throw new Failure("render_failed", `The presenter clip of scene ${step.scene + 1} was not handed to the renderer.`);
+        reader = new ClipReader({
+          ffmpegPath: this.data.ffmpegPath,
+          file,
+          width: this.stage.width,
+          height: this.stage.height,
+          fps: this.stage.fps,
+          frames: this.stage.clipFramesNeeded(step.scene),
+          ...scene.video?.matrix ? { matrix: scene.video.matrix } : {},
+          label: `The presenter clip of scene ${step.scene + 1}`
+        });
+        this.readers.set(step.scene, reader);
+      }
+      const { rgba: rgba2, fresh } = await reader.frameAt(step.local);
+      if (fresh) this.stage.setClipFrame(step.scene, rgba2);
+    }
+  }
+  /** A clip shorter than its scene held its last frame. */
+  warnings() {
+    const out = [];
+    for (const [index, reader] of [...this.readers.entries()].sort((a, b) => a[0] - b[0])) {
+      const frames = this.stage.timings[index].frames;
+      if (reader.delivered >= frames) continue;
+      const s = (n) => `${(n / this.stage.fps).toFixed(2)} s`;
+      const id = this.data.spec.scenes[index].id;
+      out.push(`The presenter clip of scene ${index + 1} (${id}) is ${s(reader.delivered)} long, shorter than the scene (${s(frames)}): its last frame is held for ${s(frames - reader.delivered)}.`);
+    }
+    return out;
+  }
+  async closeAll() {
+    await Promise.all([...this.readers.values()].map((reader) => reader.close()));
+  }
+};
 async function renderStill(data, stage) {
   const { canvas, g } = stage.newFrameCanvas();
+  for (const clip of data.clipFrames ?? []) stage.setClipFrame(clip.scene, clip.rgba);
   stage.drawFrame(g, stage.middleFrameOf(data.sceneIndex));
   let out = canvas;
   if (data.outputWidth && data.outputWidth < stage.width) {
@@ -804,9 +1083,12 @@ async function renderVideo(data, stage) {
   const thumbnailFrame = stage.middleFrameOf(data.thumbnailSceneIndex);
   let thumbnail = null;
   const total = stage.totalFrames;
+  const clips = new ClipFrames(data, stage);
   let written = 0;
   try {
     for (let frame = 0; frame < total; frame++) {
+      if (cancelled() || exit) break;
+      await clips.prepare(frame);
       if (cancelled() || exit) break;
       stage.drawFrame(g, frame);
       if (frame === thumbnailFrame) thumbnail = new Uint8Array(await canvas.encode("png"));
@@ -822,6 +1104,7 @@ async function renderVideo(data, stage) {
       await closed;
     }
   } finally {
+    await clips.closeAll();
     if (!exit) {
       child.kill("SIGKILL");
       await closed;
@@ -839,7 +1122,7 @@ async function renderVideo(data, stage) {
     stage.drawFrame(g, thumbnailFrame);
     thumbnail = new Uint8Array(await canvas.encode("png"));
   }
-  post({ type: "done", op: "render", frames: written, thumbnailPng: thumbnail, warnings: stage.warnings() }, [thumbnail.buffer]);
+  post({ type: "done", op: "render", frames: written, thumbnailPng: thumbnail, warnings: [...clips.warnings(), ...stage.warnings()] }, [thumbnail.buffer]);
 }
 async function main() {
   const data = workerData;

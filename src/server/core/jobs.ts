@@ -22,6 +22,11 @@ export const JOB_TYPES = {
   'offer.extract': { category: 'marketing', workflow: 'product_research' },
   'creative.draft': { category: 'marketing', workflow: 'creative' },
   'render.run': { category: 'marketing', workflow: 'creative' },
+  // One external presenter generation (identity still, Soul ID, talking clip): submit, poll, collect.
+  'presenter_gen.run': { category: 'marketing', workflow: 'creative' },
+  // Weekly: Higgsfield's usage analytics against the quoted settlements. A free read, so cost
+  // oversight keeps running through a pause; it never settles or spends anything.
+  'presenter_gen.reconcile': { category: 'essential', workflow: 'creative' },
   'export.build': { category: 'marketing', workflow: 'creative' },
   'quality.check': { category: 'marketing', workflow: 'quality' },
   'publication.release': { category: 'marketing', workflow: 'distribution' },
@@ -972,6 +977,31 @@ export async function retryJob(ctx: Ctx, jobId: string): Promise<Job> {
     });
     return requeued;
   });
+}
+
+/**
+ * Run a queued job of this workspace now instead of at its scheduled time, for example when a
+ * provider says a result is ready. Idempotent: a job that is already due, running or finished is
+ * left alone. Returns true when the job was moved.
+ */
+export async function wakeJob(ctx: Ctx, jobId: string): Promise<boolean> {
+  assertWorkspaceWriter(ctx);
+  const now = ctx.now();
+  const [moved] = await ctx.db((tx) =>
+    tx
+      .update(jobs)
+      .set({ runAt: now })
+      .where(and(eq(jobs.id, jobId), eq(jobs.workspaceId, ctx.workspaceId), eq(jobs.status, 'queued'), sql`${jobs.runAt} > ${now.toISOString()}::timestamptz`))
+      .returning({ id: jobs.id }),
+  );
+  if (moved) await afterCommit(() => wakeWorker());
+  return Boolean(moved);
+}
+
+/** System, AI, editors, owners and verified provider events may wake a job; visitors and viewers may not. */
+function assertWorkspaceWriter(ctx: Ctx): void {
+  if (ctx.actor.type === 'webhook') return;
+  requireRole(ctx, 'editor');
 }
 
 export interface JobFilters {

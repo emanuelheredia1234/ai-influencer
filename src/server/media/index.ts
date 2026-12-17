@@ -1,6 +1,7 @@
 /**
  * The media library: file sniffing, PDF and DOCX text, page images, safe URL fetch, HTML text,
- * captions, zip bundles, the sample product PDF and the video renderer.
+ * captions, zip bundles, the sample product PDF and the video renderer (with presenter clips as
+ * scene backgrounds, the soundtrack builder and the clip helpers: see ./video).
  *
  * Pure library: no workspace context, no database, no Next.js imports. It takes bytes and
  * returns bytes or structured data, so scripts, the job worker and route handlers can all use

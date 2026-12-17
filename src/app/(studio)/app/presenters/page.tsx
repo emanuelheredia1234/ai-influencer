@@ -7,6 +7,8 @@ import {
   FICTIONAL_BADGE,
   listAssignments,
   listPresenters,
+  lookDraftOf,
+  lookOf,
   presenterRights,
   PRESENTER_TEMPLATES,
   type Assignment,
@@ -23,6 +25,7 @@ import {
   DataTable,
   EmptyState,
   KeyValueRows,
+  LinkButton,
   PageHeader,
   Select,
   StatusChip,
@@ -54,6 +57,10 @@ async function PresenterCard({ ctx, presenter, open }: { ctx: Ctx; presenter: Pr
   const latest = presenter.latest;
   const rights = latest ? await presenterRights(ctx, presenter, latest) : null;
   const needsApproval = latest && latest.status === 'draft';
+  // A realistic look is approved on the presenter's page, with the likeness attestation.
+  const realistic = latest ? lookOf(latest) ?? lookDraftOf(latest) : null;
+  const approvedLook = presenter.current ? lookOf(presenter.current) : null;
+  const { presenterVideo: _look, presenterVideoDraft: _draft, ...otherSettings } = latest?.renderingSettings ?? {};
 
   return (
     <Card
@@ -80,6 +87,14 @@ async function PresenterCard({ ctx, presenter, open }: { ctx: Ctx; presenter: Pr
             ) : null,
           },
           {
+            label: 'Look',
+            value: approvedLook
+              ? `Realistic fictional AI person (${approvedLook.provider === 'simulator' ? 'simulated' : approvedLook.provider === 'xai' ? 'Grok (xAI)' : 'Higgsfield'}): the same face in every video.`
+              : realistic
+                ? 'A realistic look is in progress on the latest revision.'
+                : 'Drawn name card: captions over the page, no face.',
+          },
+          {
             label: 'Rights',
             value: rights
               ? rights.problems.length
@@ -92,7 +107,12 @@ async function PresenterCard({ ctx, presenter, open }: { ctx: Ctx; presenter: Pr
         ]}
       />
       <div className="mt-4 flex flex-wrap gap-2">
-        {isOwner && needsApproval ? (
+        {needsApproval && realistic ? (
+          <LinkButton href={`/app/presenters/${presenter.id}#review`} variant={isOwner ? 'primary' : 'secondary'}>
+            {isOwner ? 'Review and approve the look' : 'See the realistic look'}
+          </LinkButton>
+        ) : null}
+        {isOwner && needsApproval && !realistic ? (
           <ConfirmButton
             action={approveCharacterAction.bind(null, latest.id)}
             title={`Approve ${characterRevisionLabel(presenter.name, latest.revisionNo)}?`}
@@ -111,6 +131,11 @@ async function PresenterCard({ ctx, presenter, open }: { ctx: Ctx; presenter: Pr
         >
           {open ? 'Close the editor' : canEdit ? 'Edit character' : 'Show character'}
         </Link>
+        {presenter.isFictional ? (
+          <Link href={`/app/presenters/${presenter.id}`} className="inline-flex min-h-11 items-center rounded-lg px-3 text-sm text-violet hover:bg-wash">
+            Realistic look
+          </Link>
+        ) : null}
         {isOwner && presenter.status !== 'retired' ? (
           <ConfirmButton
             action={retirePresenterAction.bind(null, presenter.id)}
@@ -131,7 +156,21 @@ async function PresenterCard({ ctx, presenter, open }: { ctx: Ctx; presenter: Pr
           </p>
           <ActionForm action={saveCharacterRevisionAction} successMessage="Saved as a new character revision. It needs the owner's approval." className="flex flex-col gap-4">
             <input type="hidden" name="presenterId" value={presenter.id} />
-            <TextArea name="appearance" label="Appearance" defaultValue={latest.appearance} rows={3} maxLength={600} disabled={!canEdit} />
+            {realistic ? (
+              <>
+                <input type="hidden" name="appearance" value={latest.appearance} />
+                <TextArea
+                  name="appearanceShown"
+                  label="Appearance"
+                  defaultValue={latest.appearance}
+                  rows={3}
+                  readOnly
+                  hint="Part of the realistic look: change it with “Start again” on the presenter’s page."
+                />
+              </>
+            ) : (
+              <TextArea name="appearance" label="Appearance" defaultValue={latest.appearance} rows={3} maxLength={600} disabled={!canEdit} />
+            )}
             <TextArea name="voiceStyle" label="Voice and style" defaultValue={latest.voiceStyle} rows={3} maxLength={600} disabled={!canEdit} />
             <Select
               name="voiceMode"
@@ -145,16 +184,24 @@ async function PresenterCard({ ctx, presenter, open }: { ctx: Ctx; presenter: Pr
             />
             <TextArea name="sourceMaterialRule" label="Source material" defaultValue={latest.sourceMaterialRule} rows={3} maxLength={600} disabled={!canEdit} />
             <TextArea name="continuityCheck" label="Continuity check" defaultValue={latest.continuityCheck} rows={3} maxLength={600} disabled={!canEdit} />
-            <TextField
-              name="referenceAssetIds"
-              label="Reference assets"
-              optional
-              defaultValue={latest.referenceAssetIds.join(', ')}
-              hint="IDs of the saved front and side references, separated by commas."
-              disabled={!canEdit}
-            />
-            <p className="text-sm text-slate">
-              Rendering settings: <span className="num">{JSON.stringify(latest.renderingSettings)}</span>
+            {realistic ? (
+              <>
+                <input type="hidden" name="referenceAssetIds" value={latest.referenceAssetIds.join(', ')} />
+                <p className="text-sm text-slate">References and keyframes belong to the realistic look ({latest.referenceAssetIds.length} files).</p>
+              </>
+            ) : (
+              <TextField
+                name="referenceAssetIds"
+                label="Reference assets"
+                optional
+                defaultValue={latest.referenceAssetIds.join(', ')}
+                hint="IDs of the saved front and side references, separated by commas."
+                disabled={!canEdit}
+              />
+            )}
+            <p className="text-sm text-slate [overflow-wrap:anywhere]">
+              Rendering settings: <span className="num">{Object.keys(otherSettings).length ? JSON.stringify(otherSettings) : 'defaults'}</span>
+              {realistic ? ' · realistic look (see the presenter’s page)' : ''}
             </p>
             {canEdit ? (
               <>

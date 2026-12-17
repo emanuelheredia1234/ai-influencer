@@ -5,11 +5,11 @@ import { Icon, SectionHead } from './ui';
 export const FAQ = [
   {
     q: 'Is the presenter a real person?',
-    a: 'No. Presenters like Nora and Eli are fictional AI hosts. Every video says “AI presenter” on screen from the first frame, and direct posts carry the platform’s AI-content flag. A presenter never claims a personal experience.',
+    a: 'No. Presenters like Nora and Eli are fictional AI hosts. With your own Higgsfield or xAI API key, a presenter can be a realistic AI person, made from a description and kept the same in every video, but never a real person’s likeness. Every video says “AI presenter” on screen from the first frame, and direct posts carry the platform’s AI-content flag. A presenter never claims a personal experience.',
   },
   {
     q: 'Do I need API keys to try it?',
-    a: 'No. Built-in simulators stand in for Upload-Post, Stripe, the language model and email, so you can run the whole loop first. Connect your own accounts when you’re ready to post and take payments.',
+    a: 'No. Built-in simulators stand in for Upload-Post, Stripe, the language model and email, so you can run the whole loop first. Connect your own accounts when you’re ready to post and take payments. A realistic AI presenter needs your own Higgsfield or xAI API key, paid and billed by those services, plus a language model key for its likeness check. Without them, videos show the drawn presenter over the page; a plainly simulated look lets you try the realistic one, in videos that are never published.',
   },
   {
     q: 'Which platforms does it post to?',

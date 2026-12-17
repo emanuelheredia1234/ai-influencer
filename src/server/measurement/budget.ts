@@ -10,6 +10,7 @@ import { formatMoney } from '@/lib/money';
 import { formatPeriod, nextPeriod } from '@/lib/time';
 import { getBudgetSummary, listReservations, requireRole, type BudgetSummary, type Ctx, type CostReservation } from '@/server/core';
 import { monthlyLedger, salesSummary, type MonthlyLedger } from '@/server/commerce';
+import { finishedRenderReservations, presenterCostBases } from '@/server/creative';
 import { breakEven, budgetTiles, type BreakEven } from './calc';
 import { resolvePeriod } from './month';
 
@@ -21,6 +22,9 @@ export interface CeilingLine {
   note: string;
   evidence: EvidenceLabel;
 }
+
+/** How a settled amount is known (presenter-video design §12). */
+export type CostBasisLabel = 'billed' | 'quoted' | 'modeled' | 'unbilled_estimate';
 
 export interface ReservationView {
   id: string;
@@ -35,7 +39,30 @@ export interface ReservationView {
   creativeId: string | null;
   createdAt: Date;
   settledAt: Date | null;
+  /**
+   * For a realistic presenter step (generated still, clip, spoken line): billed by the provider,
+   * its quote (Higgsfield reports no cost per request), modeled (simulator), or an unbilled
+   * estimate (a lost answer or a result without a bill). Null for other work and until settled.
+   */
+  costBasis: CostBasisLabel | null;
 }
+
+/** One line of the month's settled realistic presenter costs, by how the amount is known. */
+export interface PresenterCostLine {
+  basis: CostBasisLabel;
+  title: string;
+  amountMinor: number;
+  /** Settled steps behind it. */
+  count: number;
+  note: string;
+}
+
+const PRESENTER_COST_LINES: Record<CostBasisLabel, { title: string; note: string }> = {
+  billed: { title: 'Billed by the provider', note: 'The cost each result reported (xAI).' },
+  quoted: { title: 'At the quote', note: 'Higgsfield reports no cost per request: its estimate or published rate. Checked weekly against its usage analytics.' },
+  modeled: { title: 'Modeled', note: 'Simulated presenter steps at the shadow price; nothing was paid.' },
+  unbilled_estimate: { title: 'Unbilled estimate', note: 'A lost answer or a result without a bill: the quoted maximum is kept. Compare with the provider console.' },
+};
 
 export interface BudgetView {
   period: string;
@@ -50,9 +77,15 @@ export interface BudgetView {
     uncommittedMinor: number;
     overMinor: number;
     /** Finished clips paid for this month (settled reservations with a bill). */
+    /** Finished clips this month: settled video compositions (one per video), not the presenter steps inside them. */
     settledClips: number;
   } | null;
   reservations: ReservationView[];
+  /**
+   * The month's settled realistic presenter costs (part of Production), shown apart by how each
+   * amount is known: billed, quoted, modeled and unbilled. Lines with nothing settled are left out.
+   */
+  presenterCosts: PresenterCostLine[];
   /** What the hard ceiling covers. */
   covered: CeilingLine[];
   /** What is shown separately so the owner knows the ceiling does not include it (B1). */
@@ -76,7 +109,7 @@ export interface BudgetView {
   rules: string[];
 }
 
-function reservationView(r: CostReservation): ReservationView {
+function reservationView(r: CostReservation, costBasis: CostBasisLabel | null): ReservationView {
   return {
     id: r.id,
     purpose: r.purpose,
@@ -89,7 +122,19 @@ function reservationView(r: CostReservation): ReservationView {
     creativeId: r.creativeId,
     createdAt: r.createdAt,
     settledAt: r.settledAt,
+    costBasis: r.status === 'settled' ? costBasis : null,
   };
+}
+
+/** Settled presenter steps of the month, summed by cost basis (billed, quoted, modeled, unbilled). */
+function presenterCostLines(reservations: readonly ReservationView[]): PresenterCostLine[] {
+  const order: CostBasisLabel[] = ['billed', 'quoted', 'modeled', 'unbilled_estimate'];
+  return order
+    .map((basis) => {
+      const settled = reservations.filter((r) => r.costBasis === basis);
+      return { basis, ...PRESENTER_COST_LINES[basis], amountMinor: settled.reduce((sum, r) => sum + (r.actualMinor ?? 0), 0), count: settled.length };
+    })
+    .filter((line) => line.count > 0);
 }
 
 function lineOf(ledger: MonthlyLedger, currency: string, kind: string): { minor: number; label: EvidenceLabel } | null {
@@ -104,18 +149,22 @@ export async function budgetView(ctx: Ctx, period?: string | null): Promise<Budg
   const month = await resolvePeriod(ctx, period);
   const settings = ctx.workspace.settings;
   const budget = await getBudgetSummary(ctx, month);
-  const reservations = budget ? (await listReservations(ctx, month)).map(reservationView) : [];
+  const rows = budget ? await listReservations(ctx, month) : [];
+  const settledIds = rows.filter((r) => r.status === 'settled').map((r) => r.id);
+  const bases = await presenterCostBases(ctx, settledIds);
+  const finished = await finishedRenderReservations(ctx, settledIds);
+  const reservations = rows.map((r) => reservationView(r, bases.get(r.id) ?? null));
   const ledger = await monthlyLedger(ctx, month);
   const currency = (budget?.currency ?? settings.currency).toUpperCase();
   const following = nextPeriod(month);
   const nextBudget = await getBudgetSummary(ctx, following);
 
-  const tiles = budget
-    ? {
-        ...budgetTiles(budget),
-        settledClips: reservations.filter((r) => r.status === 'settled' && (r.actualMinor ?? 0) > 0).length,
-      }
-    : null;
+  // Finished clips (B2/B3) are the settled reservations of video compositions (task key
+  // `render:`): one per video, also when its composition costs nothing because it was made from
+  // generated presenter clips. A realistic presenter's own steps (faces, keyframes, spoken lines,
+  // clips) are reservations of their own, shown apart in the per-basis presenter lines.
+  const settledClips = rows.filter((r) => r.status === 'settled' && r.taskKey.startsWith('render:') && ((r.actualMinor ?? 0) > 0 || finished.has(r.id))).length;
+  const tiles = budget ? { ...budgetTiles(budget), settledClips } : null;
 
   const fees = lineOf(ledger, currency, 'processing_fee');
   const refunds = lineOf(ledger, currency, 'refund');
@@ -215,6 +264,7 @@ export async function budgetView(ctx: Ctx, period?: string | null): Promise<Budg
     budget,
     tiles,
     reservations,
+    presenterCosts: presenterCostLines(reservations),
     covered,
     separate,
     ledger,

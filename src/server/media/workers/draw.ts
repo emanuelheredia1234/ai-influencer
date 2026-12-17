@@ -4,10 +4,14 @@
  * A frame is built from three things, so motion never moves the text people must be able to
  * read:
  *   1. the scene's content layer (background, headline, body, image cards), drawn once per
- *      scene into its own canvas and then placed on each frame with a slow zoom or pan;
- *   2. the scene's caption box, drawn straight onto each frame, timed like the caption files;
+ *      scene into its own canvas and then placed on each frame with a slow zoom or pan. On a
+ *      presenter scene the content layer is the clip's current frame (decoded by the worker,
+ *      handed over with `setClipFrame`) and nothing else;
+ *   2. the scene's caption box, drawn straight onto each frame, timed like the caption files.
+ *      A presenter scene's caption is on every one of its frames, unfaded, over the picture;
  *   3. the disclosure label and the presenter name plate, drawn last on every frame, from
- *      the first frame to the last. They never fade and never move.
+ *      the first frame to the last. They never fade and never move. While a presenter clip is
+ *      on screen the plate's badge reads "FICTIONAL AI HOST".
  *
  * Canvas rules that matter here:
  * - each font face is registered with an alias and an explicit weight (checked once per thread);
@@ -16,10 +20,11 @@
  */
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { createCanvas, GlobalFonts, type Canvas, type Image, type SKRSContext2D } from '@napi-rs/canvas';
+import { createCanvas, GlobalFonts, ImageData, type Canvas, type Image, type SKRSContext2D } from '@napi-rs/canvas';
 import type { RelRect } from '@/db/types';
 import { cleanForFont, readFontCoverage } from './glyphs';
 import type { BrandColors, FontFace, ResolvedBackground, ResolvedImageLayer, ResolvedScene, ResolvedSpec } from './protocol';
+import { crossfadeFrameCount, framePlan as planFrame, middleFrame, sceneTimings, type FrameStep, type SceneTiming } from './timeline';
 
 /**
  * Margins kept clear of platform controls on TikTok, Reels and Shorts. A conservative reading
@@ -206,9 +211,11 @@ interface SceneLayer {
   canvas: Canvas;
 }
 
-interface SceneTiming {
-  startFrame: number;
-  frames: number;
+interface Overlay {
+  canvas: Canvas;
+  x: number;
+  y: number;
+  bottom: number;
 }
 
 const CAPTION = { padX: 34, padY: 26, radius: 28, maxPx: 58, minPx: 36, gapAbove: 36 } as const;
@@ -227,10 +234,14 @@ export class Stage {
   private readonly images: Image[];
   private readonly brand: BrandColors;
   private readonly column: { left: number; width: number; center: number };
-  private readonly overlay: { canvas: Canvas; x: number; y: number; bottom: number };
+  private readonly overlay: Overlay;
+  /** Drawn instead of `overlay` while a presenter clip is on screen (the same one when the badge already fits). */
+  private readonly clipOverlay: Overlay;
   private readonly captions: CaptionLayout[][];
   private readonly slots: (SceneLayer | null)[] = [null, null];
   private readonly slotCanvases: Canvas[] = [];
+  /** The current frame of a scene's presenter clip; two in turn, like the content layers. */
+  private readonly clipSlots: (SceneLayer | null)[] = [null, null];
 
   constructor(spec: ResolvedSpec, images: Image[]) {
     this.spec = spec;
@@ -243,20 +254,13 @@ export class Stage {
     this.column = { left: SAFE.left, width: columnWidth, center: SAFE.left + columnWidth / 2 };
 
     // Scene boundaries in whole frames; the last scene absorbs the rounding.
-    let clockMs = 0;
-    let frame = 0;
-    this.timings = spec.scenes.map((scene) => {
-      clockMs += scene.durationMs;
-      const endFrame = Math.round((clockMs * spec.fps) / 1000);
-      const timing = { startFrame: frame, frames: Math.max(1, endFrame - frame) };
-      frame = timing.startFrame + timing.frames;
-      return timing;
-    });
-    this.totalFrames = frame;
-    const shortest = Math.min(...this.timings.map((t) => t.frames));
-    this.crossfadeFrames = Math.max(0, Math.min(Math.round((spec.crossfadeMs * spec.fps) / 1000), Math.floor(shortest / 2)));
+    const { timings, totalFrames } = sceneTimings(spec.scenes.map((scene) => scene.durationMs), spec.fps);
+    this.timings = timings;
+    this.totalFrames = totalFrames;
+    this.crossfadeFrames = crossfadeFrameCount(spec.crossfadeMs, spec.fps, timings);
 
-    this.overlay = this.buildOverlay();
+    this.overlay = this.buildOverlay(spec.presenter);
+    this.clipOverlay = spec.clipPresenter ? this.buildOverlay(spec.clipPresenter) : this.overlay;
     this.captions = spec.scenes.map((scene) => this.layoutCaptions(scene));
   }
 
@@ -278,11 +282,11 @@ export class Stage {
 
   /* ── persistent overlay: disclosure label + presenter plate ── */
 
-  private buildOverlay(): { canvas: Canvas; x: number; y: number; bottom: number } {
+  private buildOverlay(presenter: { name: string; badge?: string } | undefined): Overlay {
     const plateH = 54;
     const gap = 14;
     const pad = 16; // room for the shadow
-    const hasPlate = Boolean(this.spec.presenter);
+    const hasPlate = Boolean(presenter);
     const maxText = this.column.width - 52;
     const scratch = this.context(createCanvas(8, 8));
 
@@ -316,10 +320,10 @@ export class Stage {
     fit.lines.forEach((line, i) => g.fillText(line, pad + 26, firstLineY + i * fit.lineHeight));
 
     // Presenter name plate
-    if (this.spec.presenter) {
+    if (presenter) {
       const y = pad + pillH + gap;
-      const name = this.clean(this.spec.presenter.name, SANS);
-      const badge = this.spec.presenter.badge ? this.clean(this.spec.presenter.badge, MONO).toUpperCase() : '';
+      const name = this.clean(presenter.name, SANS);
+      const badge = presenter.badge ? this.clean(presenter.badge, MONO).toUpperCase() : '';
       g.font = font(28, 700, SANS);
       const nameShown = ellipsize(g, name, maxText * 0.55);
       const nameW = g.measureText(nameShown).width;
@@ -683,10 +687,61 @@ export class Stage {
     return layer;
   }
 
+  /** The frame of a scene's presenter clip handed over last, if it is still held. */
+  private clipFrame(sceneIndex: number): Canvas | null {
+    const held = this.clipSlots[sceneIndex % 2];
+    return held && held.index === sceneIndex ? held.canvas : null;
+  }
+
+  /**
+   * Hand over the current frame of a scene's presenter clip: RGBA, width × height, already
+   * scaled and cropped to the frame. It is drawn by every `drawFrame` until the next one.
+   */
+  setClipFrame(sceneIndex: number, rgba: Uint8Array): void {
+    const expected = this.width * this.height * 4;
+    if (rgba.byteLength !== expected) throw new Error(`A presenter clip frame must be ${expected} bytes of RGBA; got ${rgba.byteLength}.`);
+    const slot = sceneIndex % 2;
+    const held = (this.clipSlots[slot] ??= { index: sceneIndex, canvas: createCanvas(this.width, this.height) });
+    held.index = sceneIndex;
+    const pixels = new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.byteLength);
+    held.canvas.getContext('2d').putImageData(new ImageData(pixels, this.width, this.height), 0, 0);
+  }
+
+  /** True when the scene shows a presenter clip. */
+  showsClip(sceneIndex: number): boolean {
+    return Boolean(this.spec.scenes[sceneIndex]?.video);
+  }
+
+  /**
+   * How many frames of its clip a presenter scene shows: its own frames, plus the fade into the
+   * next scene. When the next scene shows a clip too, the clip holds its last frame under that
+   * fade instead, so only one clip is ever being decoded.
+   */
+  clipFramesNeeded(sceneIndex: number): number {
+    const timing = this.timings[sceneIndex]!;
+    const next = this.spec.scenes[sceneIndex + 1];
+    return timing.frames + (next && !next.video ? this.crossfadeFrames : 0);
+  }
+
+  /** What frame `frame` shows, in drawing order (see ./timeline). */
+  framePlan(frame: number): FrameStep[] {
+    return planFrame(frame, this.timings, this.crossfadeFrames);
+  }
+
+  /** A presenter scene's caption has no gaps between cues: each one stays until the next begins. */
+  private clipCaption(sceneIndex: number, localFrame: number): CaptionLayout | undefined {
+    const localMs = (localFrame * 1000) / this.fps;
+    let shown: CaptionLayout | undefined;
+    for (const layout of this.captions[sceneIndex]!) if (!shown || localMs >= layout.startMs) shown = layout;
+    return shown;
+  }
+
   private drawScene(g: Ctx, sceneIndex: number, localFrame: number, alpha: number): void {
     const scene = this.spec.scenes[sceneIndex]!;
     const timing = this.timings[sceneIndex]!;
-    const layer = this.layer(sceneIndex);
+    // A presenter scene shows its clip's current frame; without one (a still drawn where FFmpeg
+    // is missing) its plain background stands in.
+    const picture = (scene.video ? this.clipFrame(sceneIndex) : null) ?? this.layer(sceneIndex).canvas;
     // The scene keeps moving while the next one fades in over it.
     const clipFrames = timing.frames + this.crossfadeFrames;
     const linear = Math.min(1, Math.max(0, localFrame / Math.max(1, clipFrames - 1)));
@@ -706,34 +761,37 @@ export class Stage {
     const dh = this.height * zoom;
     g.globalAlpha = alpha;
     // Fractional offsets: the motion is smooth, with no whole-pixel steps.
-    g.drawImage(layer.canvas, -(dw - this.width) / 2, -(dh - this.height) * anchorY, dw, dh);
+    g.drawImage(picture, -(dw - this.width) / 2, -(dh - this.height) * anchorY, dw, dh);
 
-    const localMs = (localFrame * 1000) / this.fps;
-    const caption = this.captions[sceneIndex]!.find((c) => localMs >= c.startMs && localMs < c.endMs);
-    if (caption) this.drawCaption(g, caption);
+    if (!scene.video) {
+      const localMs = (localFrame * 1000) / this.fps;
+      const caption = this.captions[sceneIndex]!.find((c) => localMs >= c.startMs && localMs < c.endMs);
+      if (caption) this.drawCaption(g, caption);
+    }
     g.globalAlpha = 1;
   }
 
-  /** Draw frame `frame` (0-based) of the whole video onto `g`. */
+  /**
+   * Draw frame `frame` (0-based) of the whole video onto `g`. A presenter scene on the frame
+   * needs its clip frame handed over first (`setClipFrame`).
+   */
   drawFrame(g: Ctx, frame: number): void {
-    let index = this.timings.findIndex((t) => frame < t.startFrame + t.frames);
-    if (index < 0) index = this.timings.length - 1;
-    const local = frame - this.timings[index]!.startFrame;
-    if (index > 0 && local < this.crossfadeFrames) {
-      const previous = index - 1;
-      this.drawScene(g, previous, frame - this.timings[previous]!.startFrame, 1);
-      this.drawScene(g, index, local, (local + 1) / (this.crossfadeFrames + 1));
-    } else {
-      this.drawScene(g, index, local, 1);
+    const plan = this.framePlan(frame);
+    for (const step of plan) this.drawScene(g, step.scene, step.local, step.alpha);
+    // A presenter scene's caption: on every one of its frames, at full strength, over the picture.
+    const own = plan[plan.length - 1]!;
+    if (this.showsClip(own.scene)) {
+      const caption = this.clipCaption(own.scene, own.local);
+      if (caption) this.drawCaption(g, caption);
     }
     // Last, on every frame: disclosure label and presenter plate.
-    g.drawImage(this.overlay.canvas, this.overlay.x, this.overlay.y);
+    const overlay = plan.some((step) => this.showsClip(step.scene)) ? this.clipOverlay : this.overlay;
+    g.drawImage(overlay.canvas, overlay.x, overlay.y);
   }
 
   /** A frame in the middle of a scene, fully faded in (used for stills and thumbnails). */
   middleFrameOf(sceneIndex: number): number {
-    const timing = this.timings[sceneIndex]!;
-    return timing.startFrame + Math.min(timing.frames - 1, Math.max(this.crossfadeFrames, Math.floor(timing.frames / 2)));
+    return middleFrame(this.timings[sceneIndex]!, this.crossfadeFrames);
   }
 
   newFrameCanvas(): { canvas: Canvas; g: Ctx } {

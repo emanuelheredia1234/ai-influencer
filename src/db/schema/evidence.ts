@@ -267,6 +267,12 @@ export const assets = pgTable(
         | 'captions'
         | 'export'
         | 'sample_doc'
+        /** Generated realistic presenter stills: candidates, references, keyframes, clip stills. Private. */
+        | 'presenter_still'
+        /** A generated presenter clip (MP4), as the provider delivered it. Private. */
+        | 'presenter_clip'
+        /** An approved line spoken in the presenter's preset voice (48 kHz WAV). Private. */
+        | 'voice_line'
       >()
       .notNull(),
     label: text('label').notNull().default(''),

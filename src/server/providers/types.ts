@@ -13,7 +13,7 @@
  */
 export type ConnectionMode = 'live' | 'test' | 'simulated' | 'error';
 
-export type ConnectionKey = 'database' | 'storage' | 'llm' | 'video' | 'payments' | 'publishing' | 'email';
+export type ConnectionKey = 'database' | 'storage' | 'llm' | 'video' | 'presenter_video' | 'payments' | 'publishing' | 'email';
 
 export interface ConnectionStatus {
   key: ConnectionKey;

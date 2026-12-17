@@ -22,6 +22,7 @@ import {
   runQualityCheck,
   setCampaignStatus,
   setChecklistItem,
+  replaceShotWithNameCard,
 } from '@/server/creative';
 
 const id = z.string().trim().min(1).max(64);
@@ -183,6 +184,21 @@ export async function editScriptAction(_previous: ActionResult<{ id: string }> |
       changeNote: input.changeNote,
     });
     revalidatePath(campaignPath(input.campaignId));
+    return { id: rev.id };
+  });
+}
+
+/**
+ * "Use the name card instead": a new revision in which a generated presenter shot becomes the
+ * captions-only name card. It needs the owner's approval before it is rendered.
+ */
+export async function nameCardInsteadAction(campaignId: string, revisionId: string, sceneId: string): Promise<ActionResult<{ id: string }>> {
+  return runAction(async () => {
+    const ctx = await getCtx();
+    requireRole(ctx, 'editor');
+    const rev = await replaceShotWithNameCard(ctx, id.parse(revisionId), z.string().trim().min(1).max(100).parse(sceneId));
+    revalidatePath(campaignPath(id.parse(campaignId)));
+    revalidatePath('/app', 'layout');
     return { id: rev.id };
   });
 }

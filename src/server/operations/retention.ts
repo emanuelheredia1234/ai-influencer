@@ -10,14 +10,16 @@
  *   under a built-in's name replaces it (the owning domain knows its tables best). Customer
  *   email addresses and payment bodies need commerce's purge; `retentionCoverage` says which
  *   rules are enforced so Settings can show the rest as not enforced yet.
- * - Keeps the recurring work queued: the next sweep, each workspace's order-feed watch and
- *   weekly review, each with a dated task key so nothing is queued twice.
+ * - Keeps the recurring work queued: the next sweep, each workspace's order-feed watch, weekly
+ *   review and (with a Higgsfield key) presenter usage check, each with a dated task key so
+ *   nothing is queued twice.
  */
 import type { RetentionRules } from '@/db/types';
 import { errorMessage } from '@/lib/errors';
 import { addDays, DAY, HOUR } from '@/lib/time';
 import { enqueueJob, listJobs, logActivity, purgeExpiredIdentityRecords, systemCtx, type Ctx } from '@/server/core';
 import { scheduleFeedWatch } from '@/server/commerce';
+import { schedulePresenterUsageCheck } from '@/server/creative';
 import { expireRightsGrants } from '@/server/evidence';
 import { readAllWorkspaceIds, readSweepQueued } from './external-reads';
 import { BUILT_IN_PURGES } from './retention-purges';
@@ -116,13 +118,14 @@ export async function scheduleRetentionSweep(at: Date): Promise<void> {
 }
 
 /**
- * Keep one workspace's recurring jobs queued: its weekly review and, if nothing else has
- * queued one, its order-feed watch.
+ * Keep one workspace's recurring jobs queued: its weekly review, if nothing else has queued one,
+ * its order-feed watch, and with a Higgsfield key its weekly presenter usage check.
  */
 export async function ensureWorkspaceRecurring(ctx: Ctx): Promise<void> {
   await scheduleWeeklyReview(ctx);
   const watching = await listJobs(ctx, { type: 'feed.watch', status: ['queued', 'running'], limit: 1 });
   if (watching.length === 0) await ctx.db(() => scheduleFeedWatch(ctx));
+  await schedulePresenterUsageCheck(ctx);
 }
 
 /** The `retention.sweep` job body. */

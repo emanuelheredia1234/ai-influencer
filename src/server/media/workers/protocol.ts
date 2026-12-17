@@ -138,10 +138,31 @@ export interface ResolvedImageLayer {
   handwriting: { text: string; x: number; y: number }[];
 }
 
+/** A presenter clip shown as a scene's background, one decoded frame per video frame. */
+export interface ResolvedClipLayer {
+  /** Index into the clip files the worker receives (`clipFiles`). */
+  clip: number;
+  /** Scaled to fill the 9:16 frame; what does not fit is cropped evenly. */
+  fit: 'cover';
+  /** Length of the clip's video track as stored in the MP4. The decoder counts the real frames. */
+  durationMs: number;
+  /**
+   * Set for an HD clip that does not say how its colors are encoded: it is read as BT.709, as
+   * players do, instead of FFmpeg's BT.601 default (which shifts skin tones).
+   */
+  matrix?: 'bt709';
+}
+
 export interface ResolvedScene {
   id: string;
   durationMs: number;
   background: ResolvedBackground;
+  /**
+   * Presenter clip drawn instead of the content layer. Such a scene has no text or image layers;
+   * its caption is drawn on every one of its frames, unfaded, with the disclosure label and the
+   * presenter plate over it.
+   */
+  video?: ResolvedClipLayer;
   eyebrow?: string;
   headline?: string;
   body?: string;
@@ -166,6 +187,11 @@ export interface ResolvedSpec {
   brand: BrandColors;
   disclosureLabel: string;
   presenter?: { name: string; badge?: string };
+  /**
+   * The name plate drawn while a presenter clip is on screen, when it differs from `presenter`:
+   * same name, badge fixed to "FICTIONAL AI HOST".
+   */
+  clipPresenter?: { name: string; badge: string };
   scenes: ResolvedScene[];
 }
 
@@ -193,11 +219,26 @@ export type VideoWorkerData =
       thumbnailSceneIndex: number;
       /** Shared flag: the calling thread stores 1 to ask the worker to stop and clean up. */
       cancel: Int32Array;
+      /** Presenter clip files (MP4), by `ResolvedScene.video.clip`. The worker decodes them with `ffmpegPath`. */
+      clipFiles?: string[];
     })
-  | (VideoWorkerBase & { op: 'still'; sceneIndex: number; outputWidth?: number });
+  | (VideoWorkerBase & {
+      op: 'still';
+      sceneIndex: number;
+      outputWidth?: number;
+      /**
+       * Decoded frames (RGBA, width × height) for scenes that show a presenter clip. A clip scene
+       * without one is drawn as its plain background.
+       */
+      clipFrames?: { scene: number; rgba: Uint8Array }[];
+    });
 
 export type VideoWorkerMessage =
   | { type: 'ffmpeg'; pid: number }
+  /** A presenter clip decoder started (the calling thread kills it if the render is stopped). */
+  | { type: 'decoder'; pid: number }
+  /** That decoder has exited and was waited for. */
+  | { type: 'decoder_exit'; pid: number }
   | { type: 'progress'; frame: number; totalFrames: number }
   | { type: 'done'; op: 'render'; frames: number; thumbnailPng: Uint8Array; warnings: string[] }
   | { type: 'done'; op: 'still'; png: Uint8Array; width: number; height: number; warnings: string[] }

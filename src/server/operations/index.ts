@@ -17,7 +17,7 @@ export {
 } from './connections';
 export { ACTION_LABEL, DAY_LABELS, grantScope, listScopes, PERMISSION_TIERS, revokeScope, type PermissionTier, type ScopeFormInput, type ScopeView } from './permissions';
 export { PAUSE_KEEPS, PAUSE_STOPS, pauseMarketing, pauseOverview, resumeMarketing, type PauseOverview } from './pause';
-export { RETENTION_LABELS, saveSettingsForm, settingsFormSchema, settingsPatchFromForm, type SettingsFormInput } from './settings';
+export { RETENTION_LABELS, presenterVideoFormSchema, savePresenterVideoSettingsForm, saveSettingsForm, settingsFormSchema, settingsPatchFromForm, type SettingsFormInput } from './settings';
 export { accessLogPage, activityPage, parseActivityFilters, WORKFLOW_LABEL, WORKFLOWS, type ActivityFilters, type ActivityPage } from './activity';
 export {
   ensureMaintenanceScheduled,

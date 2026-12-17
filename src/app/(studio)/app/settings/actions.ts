@@ -11,6 +11,7 @@ import {
   removeWorkspaceKey,
   resumeMarketing,
   revokeScope,
+  savePresenterVideoSettingsForm,
   saveSettingsForm,
   saveWorkspaceKey,
   validateConnection,
@@ -26,6 +27,19 @@ export async function saveSettingsAction(_previous: ActionResult<{ saved: boolea
     requireRole(ctx, 'owner');
     await saveSettingsForm(ctx, raw);
     revalidatePath('/app', 'layout');
+    return { saved: true };
+  });
+}
+
+/** The realistic presenter settings: attempts per shot, provider copies, composition cost, dollar rate. */
+export async function savePresenterVideoSettingsAction(_previous: ActionResult<{ saved: boolean }> | null, formData: FormData): Promise<ActionResult<{ saved: boolean }>> {
+  return runAction(async () => {
+    const raw = formDataToObject(formData);
+    const ctx = await getCtx();
+    requireRole(ctx, 'owner');
+    await savePresenterVideoSettingsForm(ctx, raw);
+    revalidatePath('/app/settings');
+    revalidatePath('/app/settings/connections');
     return { saved: true };
   });
 }

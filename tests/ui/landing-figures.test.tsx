@@ -149,6 +149,21 @@ describe('landing figures: the words the page quotes from the product are the pr
     const form = source('src/server/providers/publishing/form.ts');
     for (const flag of ["add('is_ai_generated'", "add('is_aigc'", "add('containsSyntheticMedia'"]) expect(form).toContain(flag);
   });
+
+  it('the realistic presenter: the owner’s own keys, one face from the approved keyframes, no real likeness, a simulator without keys', () => {
+    // "With your own Higgsfield or xAI API key": workspace keys, never another workspace's.
+    const credentials = source('src/server/providers/credentials.ts');
+    expect(credentials).toContain("xai: { env: 'XAI_API_KEY'");
+    expect(credentials).toContain("higgsfield: { env: 'HIGGSFIELD_API_KEY'");
+    // "The same face in every video": every clip starts from the approved keyframe of its framing.
+    expect(source('src/server/creative/presenter-video.ts')).toContain('const keyframe = look.keyframes[d.framing]!;');
+    // "Never a real person's likeness".
+    expect(source('src/server/creative/presenter-video.ts')).toContain("'real_likeness_not_supported'");
+    // "A plainly simulated look lets you try the steps": offered only while no key is set.
+    expect(source('src/server/providers/presenter-video/index.ts')).toContain("'Not offered while a Higgsfield or xAI key is set.'");
+    // "Its shots open and close a video": hook and call to action only.
+    expect(source('src/server/creative/presenter-look.ts')).toContain("if (index === 0) return 'hook';");
+  });
 });
 
 /** Money, a number with thousands separators, a percentage or "16 / 18". */

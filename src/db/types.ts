@@ -49,6 +49,23 @@ export interface WorkspaceSettings {
   /** Approved public hosts for page imports. Empty = any public host (still SSRF-guarded). */
   allowedImportHosts: string[];
   disclosure: { adLabelTemplate: string; aiPresenterLabel: string };
+  /**
+   * Realistic AI presenter (owner only). Absent on workspaces that never set it: the creative
+   * domain applies the defaults (`presenterVideoSettings`), so existing workspaces need no change.
+   */
+  presenterVideo?: Partial<PresenterVideoSettings>;
+}
+
+/** Owner settings for generated presenter clips (presenter-video design §13). */
+export interface PresenterVideoSettings {
+  /** Paid attempts per presenter shot before the owner must change the shot. Default 2. */
+  maxAttemptsPerShot: number;
+  /** Delete the provider's copy of a request once its output is stored here. Default true. */
+  deleteProviderCopies: boolean;
+  /** What composing a video with generated clips costs (local FFmpeg: no bill). Default 0. */
+  localRenderCostMinor: number;
+  /** Units of the workspace currency per US dollar; required when the currency is not USD. */
+  usdRate: number | null;
 }
 
 export const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings = {
@@ -153,6 +170,15 @@ export interface RelRect {
   h: number;
 }
 
+/** How a generated presenter shot is framed and what the presenter does (enumerated: no free text). */
+export interface PresenterShotDirection {
+  framing: 'close_up' | 'medium' | 'medium_wide';
+  camera: 'static' | 'slow_push_in';
+  action: 'talks_to_camera' | 'nods' | 'gestures_down' | 'smiles';
+  /** `lip_sync`: the presenter speaks the scene's line. `silent`: the captions carry it. */
+  speech: 'lip_sync' | 'silent';
+}
+
 export interface StoryboardScene {
   id: string;
   startMs: number;
@@ -162,7 +188,11 @@ export interface StoryboardScene {
   /** Spoken line or caption. */
   line: string;
   visual: {
-    kind: 'sample_page' | 'title_card' | 'offer_card' | 'screen_capture' | 'presenter_card';
+    /**
+     * `presenter_shot`: a generated clip of the realistic presenter (hook and call to action
+     * only, at most two per video, 2–8 s). `presenter_card`: the captions-only name card.
+     */
+    kind: 'sample_page' | 'title_card' | 'offer_card' | 'screen_capture' | 'presenter_card' | 'presenter_shot';
     /** Must reference an asset that is approved for public renders. */
     assetId?: string;
     page?: number;
@@ -170,11 +200,18 @@ export interface StoryboardScene {
     highlight?: RelRect & { label?: string };
     handwriting?: { text: string; x: number; y: number }[];
     zoom?: 'in' | 'out' | 'none';
+    /** Only on `presenter_shot` scenes. */
+    presenter?: PresenterShotDirection;
   };
   /** Claims this scene relies on. Every referenced claim must be approved. */
   claimIds: string[];
   /** True when the line or card states the price (blocked while price copy is suppressed). */
   showsPrice?: boolean;
+  /**
+   * The approved line spoken in the presenter's voice (a private `voice_line` asset, 48 kHz WAV).
+   * Part of the revision's content hash: the owner approves the exact audio with the script.
+   */
+  voiceLine?: { assetId: string; sha256: string; durationMs: number };
 }
 
 /** One week of the four-week pilot (REQUIREMENTS K1): how many of each approach to publish. */
@@ -209,6 +246,8 @@ export interface ChecklistItem {
   status: 'pending' | 'pass' | 'fail' | 'na';
   note?: string;
   automated?: boolean;
+  /** Files the reviewer compares (approved reference thumbnails beside clip stills). */
+  evidence?: { assetIds: string[] };
 }
 
 /* ───────────────────────── distribution ───────────────────────── */

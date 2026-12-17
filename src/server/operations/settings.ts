@@ -114,6 +114,48 @@ export async function saveSettingsForm(ctx: Ctx, raw: Record<string, unknown>): 
   }
 }
 
+/* ───────────── realistic presenter (owner) ───────────── */
+
+export const presenterVideoFormSchema = z.object({
+  maxAttemptsPerShot: z.coerce
+    .number({ error: 'Enter the paid attempts per presenter shot.' })
+    .int('Use a whole number.')
+    .min(1, 'At least one attempt.')
+    .max(10, 'At most 10 attempts.'),
+  deleteProviderCopies: z.enum(['on', 'true', '1']).optional(),
+  localRenderCost: amountText('what composing a video costs'),
+  usdRate: z.string().trim().max(20).optional(),
+});
+
+/**
+ * Save the realistic presenter settings (presenter-video design §13): paid attempts per shot,
+ * whether the provider's copy is deleted after download, what composing a video with generated
+ * clips costs here, and the dollar rate a workspace not in US dollars needs for every quote.
+ * Owner only; core validates again and logs what changed.
+ */
+export async function savePresenterVideoSettingsForm(ctx: Ctx, raw: Record<string, unknown>): Promise<WorkspaceSettings> {
+  requireRole(ctx, 'owner');
+  const parsed = presenterVideoFormSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new ValidationError(parsed.error.issues[0]?.message ?? 'Check the presenter settings.', { fieldErrors: z.flattenError(parsed.error).fieldErrors });
+  }
+  const f = parsed.data;
+  const currency = ctx.workspace.settings.currency;
+  const local = parseMoney(f.localRenderCost, currency);
+  if (local === null || local < 0) {
+    throw new ValidationError('Enter what composing a video costs as an amount, for example 0.00.', { fieldErrors: { localRenderCost: ['Enter an amount, for example 0.00.'] } });
+  }
+  let usdRate: number | null = null;
+  if (f.usdRate) {
+    const rate = Number(f.usdRate.replace(',', '.'));
+    if (!Number.isFinite(rate) || rate <= 0 || rate > 1_000_000) {
+      throw new ValidationError(`Enter how many ${currency} one US dollar costs, for example 0.92.`, { fieldErrors: { usdRate: [`Enter a number, for example 0.92.`] } });
+    }
+    usdRate = rate;
+  }
+  return updateSettings(ctx, { presenterVideo: { maxAttemptsPerShot: f.maxAttemptsPerShot, deleteProviderCopies: f.deleteProviderCopies !== undefined, localRenderCostMinor: local, usdRate } });
+}
+
 export const RETENTION_LABELS: Record<keyof WorkspaceSettings['retention'], string> = {
   clicksDays: 'Redirect clicks',
   eventsDays: 'Page events',

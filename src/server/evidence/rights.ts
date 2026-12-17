@@ -40,6 +40,17 @@ const grantSchema = z.object({
   source: z.string().trim().min(1, 'Say how the right was obtained.').max(300),
   allowedUse: z.string().trim().min(1, 'Say what use is allowed.').max(500),
   expiresAt: z.date().nullish(),
+  /**
+   * What else the owner attested, kept with the grant (e.g. the attestation for a generated
+   * fictional likeness and the provider requests that made it). Plain values only.
+   */
+  detail: z
+    .record(
+      z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/),
+      z.union([z.string().max(500), z.number().finite(), z.boolean(), z.array(z.string().max(200)).max(100)]),
+    )
+    .refine((d) => Object.keys(d).length <= 20 && !('pages' in d) && !('subjectType' in d), 'Too many details, or a reserved key.')
+    .optional(),
 });
 export type GrantRightsInput = z.input<typeof grantSchema>;
 
@@ -91,7 +102,11 @@ export async function grantRights(ctx: Ctx, input: GrantRightsInput): Promise<{ 
         grantor: data.grantor,
         source: data.source,
         allowedUse: data.allowedUse,
-        detail: { ...(pages ? { pages } : {}), ...(data.subjectType ? { subjectType: data.subjectType } : data.kind === 'sample_pages' ? { subjectType: 'source' } : {}) },
+        detail: {
+          ...(data.detail ?? {}),
+          ...(pages ? { pages } : {}),
+          ...(data.subjectType ? { subjectType: data.subjectType } : data.kind === 'sample_pages' ? { subjectType: 'source' } : {}),
+        },
         status: 'active',
         expiresAt: data.expiresAt ?? null,
         createdBy: actorLabel(ctx),

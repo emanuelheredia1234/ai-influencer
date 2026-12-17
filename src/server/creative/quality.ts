@@ -17,6 +17,7 @@ import { probeVideo, splitCaptionLines, VIDEO_LIMITS } from '@/server/media';
 import { renderStill, videoInputHash, type VideoSpec } from '@/server/providers/video';
 import { getProduct } from '@/server/evidence';
 import { listLinks } from '@/server/traffic';
+import { PRESENTER_HUMAN_ITEMS, presenterQualityItems } from './presenter-media';
 import { getScriptRevision } from './scripts';
 import { specForRevision } from './spec';
 import { disclosureProblems, SUBJECT, type QualityReview, type Render } from './types';
@@ -39,9 +40,15 @@ const AUTOMATED_LABELS: Record<string, string> = {
   disclosure_frame0: 'Disclosure label on the first frame',
   caption_timing: 'Caption timing inside the video',
   safe_area: 'Text fits the margins (safe area)',
+  soundtrack_fit: 'Spoken words end inside their scenes; no sound is cut or clipped',
   destination: 'Tracked destination link reachable',
   real_render: 'A real render of this storyboard, not a placeholder',
 };
+
+/** A note about the sound (a soundtrack, a clip's speech, voice lines), not about drawing. */
+function isSoundNote(warning: string): boolean {
+  return /\b(sounds?|soundtrack|speaks?|speech|audio)\b/i.test(warning);
+}
 
 function item(key: string, status: ChecklistItem['status'], note?: string): ChecklistItem {
   return { key, label: AUTOMATED_LABELS[key] ?? key, status, automated: true, ...(note ? { note } : {}) };
@@ -152,11 +159,13 @@ export async function runQualityCheck(ctx: Ctx, renderId: string): Promise<Quali
     automated.push(probe.audio ? item('audio_track', 'pass', `${probe.audio.codec}, ${probe.audio.sampleRate} Hz.`) : item('audio_track', 'fail', 'The video has no audio track. Some uploaders refuse silent files.'));
   }
 
-  // Disclosure on the first frame, from the exact spec.
+  // Disclosure on the first frame, from the exact spec (with the render's presenter clips and sound).
   let spec: VideoSpec | null = null;
+  let presenterVersion: Awaited<ReturnType<typeof specForRevision>>['presenterVersion'] = null;
   try {
-    const built = await specForRevision(ctx, revision, { purpose: 'quality_check' });
+    const built = await specForRevision(ctx, revision, { purpose: 'quality_check', render });
     spec = built.spec;
+    presenterVersion = built.presenterVersion;
     const relationship = (await getProduct(ctx, built.campaign.productId))?.commercialRelationship ?? 'seller_owned';
     const problems = disclosureProblems(revision.disclosureText, ctx.workspace.settings, relationship);
     automated.push(problems.length ? item('disclosure_frame0', 'fail', problems.join(' ')) : await disclosureOnFirstFrame(spec, render.settings.inputHash));
@@ -177,13 +186,24 @@ export async function runQualityCheck(ctx: Ctx, renderId: string): Promise<Quali
     automated.push(item('caption_timing', 'fail', 'The render has no caption file.'));
   }
 
-  // Safe area: caption lines that wrap within the frame margins, labels drawn in full.
+  // Safe area: caption lines that wrap within the frame margins, labels drawn in full. Notes about
+  // the sound are reported apart (older renders kept both in one list).
   const warnings = Array.isArray(render.settings.warnings) ? (render.settings.warnings as unknown[]).map(String) : [];
-  const drawWarnings = warnings.filter((w) => /could not be drawn|cannot draw|cut|too long/i.test(w));
+  const soundWarnings = [...(Array.isArray(render.settings.soundWarnings) ? (render.settings.soundWarnings as unknown[]).map(String) : []), ...warnings.filter(isSoundNote)];
+  const drawWarnings = warnings.filter((w) => !isSoundNote(w) && /could not be drawn|cannot draw|cut|too long/i.test(w));
   const longWord = revision.storyboard.flatMap((s) => splitCaptionLines(s.line, 32)).find((l) => l.length > 32);
   if (drawWarnings.length) automated.push(item('safe_area', 'fail', drawWarnings[0]));
   else if (longWord) automated.push(item('safe_area', 'fail', `"${longWord.slice(0, 40)}" is too long for one caption line.`));
   else automated.push(item('safe_area', 'pass', 'Captions wrap inside the margins; the disclosure and name plate are drawn in full.'));
+
+  // The soundtrack (presenter speech, voice lines): words cut at a scene's end, clipping, overlaps.
+  if (render.settings.soundtrack === true || soundWarnings.length > 0) {
+    automated.push(
+      soundWarnings.length
+        ? item('soundtrack_fit', 'fail', soundWarnings.slice(0, 3).join(' '))
+        : item('soundtrack_fit', 'pass', 'Every spoken line ends inside its scene; nothing is cut or clipped.'),
+    );
+  }
 
   // Destination: a tracked link of this creative that is active and was checked.
   const links = await listLinks(ctx, { creativeId: render.creativeId });
@@ -196,13 +216,28 @@ export async function runQualityCheck(ctx: Ctx, renderId: string): Promise<Quali
     automated.push(item('destination', 'fail', 'There is no active tracked link for this creative. Create one under Links.'));
   }
 
+  const presenterSimulated = render.settings.presenterSimulated === true;
   automated.push(
     simulated
       ? ctx.workspace.isDemo
         ? item('real_render', 'na', 'Sample workspace: the video is a simulated placeholder clip and is never published.')
-        : item('real_render', 'fail', 'The video is a simulated placeholder clip because FFmpeg is not available. Render it on a server with FFmpeg.')
+        : presenterSimulated
+          ? item('real_render', 'fail', 'The presenter clips are simulated (no Higgsfield or xAI key was used), so this video is never published. Make the look with a live service to publish.')
+          : item('real_render', 'fail', 'The video is a simulated placeholder clip because FFmpeg is not available. Render it on a server with FFmpeg.')
       : item('real_render', 'pass'),
   );
+
+  // Presenter clips (presenter-video design §8): settings continuity, then the human checks.
+  const [previous] = await ctx.db((tx) =>
+    tx
+      .select({ checklist: qualityReviews.checklist })
+      .from(qualityReviews)
+      .where(and(eq(qualityReviews.workspaceId, ctx.workspaceId), eq(qualityReviews.renderId, render.id)))
+      .orderBy(desc(qualityReviews.createdAt))
+      .limit(1),
+  );
+  const presenter = await presenterQualityItems(ctx, render, revision, presenterVersion, previous?.checklist ?? []);
+  automated.push(...presenter.automated);
 
   return ctx.db(async (tx) => {
     const [existing] = await tx
@@ -216,7 +251,7 @@ export async function runQualityCheck(ctx: Ctx, renderId: string): Promise<Quali
       const before = existing?.checklist.find((c) => c.key === h.key && !c.automated);
       return before ?? { key: h.key, label: h.label, status: 'pending' as const, automated: false };
     });
-    const checklist = [...automated, ...human];
+    const checklist = [...automated, ...human, ...presenter.human];
     const { status, blockingIssue } = statusOf(checklist);
     let review: QualityReview;
     if (existing) {
@@ -263,7 +298,8 @@ export async function setChecklistItem(
   input: { key: string; status: 'pass' | 'fail' | 'na' | 'pending'; note?: string },
 ): Promise<QualityReview> {
   requireRole(ctx, 'editor');
-  if (!HUMAN_ITEMS.some((h) => h.key === input.key)) throw new ValidationError('That item is checked automatically and cannot be set by hand.');
+  const label = [...HUMAN_ITEMS, ...PRESENTER_HUMAN_ITEMS].find((h) => h.key === input.key)?.label;
+  if (!label) throw new ValidationError('That item is checked automatically and cannot be set by hand.');
   if (input.status === 'na' && input.key !== 'audio_rights') throw new ValidationError('Only the audio rights item can be marked not applicable.');
   const note = input.note?.trim().slice(0, 300);
   return ctx.db(async (tx) => {
@@ -274,6 +310,7 @@ export async function setChecklistItem(
       .limit(1)
       .for('update');
     if (!review) throw new NotFoundError('Quality review');
+    if (!review.checklist.some((c) => c.key === input.key && !c.automated)) throw new ValidationError('This review has no such item to check by hand.');
     const checklist = review.checklist.map((c) =>
       c.key === input.key && !c.automated ? { ...c, status: input.status, ...(note ? { note } : {}) } : c,
     );
@@ -288,7 +325,7 @@ export async function setChecklistItem(
       action: 'quality.item_set',
       subjectType: SUBJECT.render,
       subjectId: review.renderId,
-      summary: `Marked "${HUMAN_ITEMS.find((h) => h.key === input.key)!.label}" as ${input.status}.`,
+      summary: `Marked "${label}" as ${input.status}.`,
       detail: { reviewId: review.id, key: input.key, status: input.status },
     });
     return updated!;

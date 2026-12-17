@@ -276,6 +276,10 @@ Selection: `LLM_PROVIDER` = `anthropic` | `gemini` | `simulator`; default = firs
 ```ts
 // video/
 interface VideoRenderer { id; quote(input): { estimateMaxMinor; basis }; render(input, { signal }): RenderOutput }
+// presenter-video/ — realistic AI presenter (xAI, Higgsfield, simulator); chosen per presenter look, never switched
+interface PresenterVideoProvider { id; prepare(op, ctl); quote(op, { prepared? }); submit(prepared, { idempotencyKey });
+                                   reconcile?(prepared); poll(ref); cancel(ref); forget?(ref); download(output); verifyWebhook? }
+interface VoiceProvider { id: 'xai_tts' | 'simulator'; quote(text); speak(text, voice); listVoices() }
 // payments/
 interface PaymentProvider { id: 'stripe' | 'mock'; isTest; createCheckout(order, urls); verifyWebhook(rawBody, headers);
                             fetchState(order): ProviderPaymentState }
@@ -285,6 +289,39 @@ interface PublishingProvider { id: 'upload_post' | 'simulator'; validate(); list
 // email/
 interface EmailProvider { id: 'log' | 'resend'; send({ to, subject, text }) }
 ```
+
+Realistic presenter (`presenter-video/`): the service is chosen per presenter look, not per
+workspace. `listPresenterVideoOptions(ctx)` offers only the services that have a key, in the
+workspace's default order (Higgsfield, then xAI), the simulator only when neither has one, and
+the simulator alone in a sample workspace (which never resolves a key). An approved look is
+bound to the service that made it: `getPresenterVideoProvider(ctx, provider)` throws
+`BlockedError('presenter_provider_unavailable')` when that key is missing and never substitutes
+another service, because that would change the face. Keys are three `CREDENTIAL_PROVIDERS`
+entries (`xai`, `higgsfield` as `KEY_ID:KEY_SECRET`, `higgsfield_webhook`), entered on Settings
+→ Connections or, for the deployment's own workspace, `XAI_API_KEY`, `HIGGSFIELD_API_KEY` and
+`HIGGSFIELD_WEBHOOK_SECRET`. Speech is xAI text to speech in a preset voice: xAI clips speak their
+own line, Higgsfield clips (Wan 2.6) follow our WAV of the approved line, and without an xAI key
+Higgsfield presenter shots are silent and the captions carry the words. Quotes are list prices
+(`PRESENTER_VIDEO_PRICE_OVERRIDES`), Higgsfield's free `/estimate` where it needs no upload, or the
+simulator's shadow prices; xAI reservations add `PRESENTER_VIDEO_RESERVE_MARGIN` (default 25 %) and
+settle on the cost each result reports. When Higgsfield's exact estimate for a step is above what
+was reserved, nothing is sent and the estimate is kept: the next attempt of the same output is
+reserved at it. Both are paid APIs with their own accounts: a Higgsfield website plan or a consumer
+Grok subscription does not include API usage.
+
+Every presenter text (appearance, style line, spoken lines, the assembled prompt) is read as a
+provider would receive it (`guardText`: NFKC, no zero-width or format characters, lookalike
+letters mapped; `promptSafe` and `ttsSafeText` send the same text), then checked by the word
+guard (real people, also in lower case or split up; anyone under 18, including an adult who
+"looks fifteen") and by the model's likeness check (`creative.likeness_guard`, asked about real
+people and about minors). A live service (Higgsfield, xAI) is never paid while the likeness check
+would run on its simulator: a live look, its paid steps and its clips need an Anthropic or Gemini
+key (`BlockedError('likeness_check_unavailable')`; without one only the simulated look is
+offered). Look texts may name only the presenter; spoken lines may also name the product and the
+brand. Calls that carry a key, and presigned uploads, never follow redirects; uploads go only to
+public https hosts. Outputs are downloaded only from the provider's known hosts; the owner adds
+hosts without a deploy (`HIGGSFIELD_OUTPUT_HOSTS`, `XAI_OUTPUT_HOSTS`), and a paid result on an
+unknown host waits for that (an attention item) until the provider stops keeping it.
 
 ## 8. Domains
 
@@ -310,7 +347,8 @@ Presenters and character revisions (approval, rights for likeness/voice). Campai
 with angles. Script revisions with storyboard; each revision records its claim and offer-field
 dependencies. Render = reserve cost → frames (canvas) → FFmpeg → assets → settle. Quality
 review checklist (automated + human). Export package (zip). Approvals for script and render.
-Routes: `/app/campaigns`, `/app/campaigns/new`, `/app/campaigns/[id]/…`, `/app/presenters`.
+Routes: `/app/campaigns`, `/app/campaigns/new`, `/app/campaigns/[id]/…`, `/app/presenters`,
+`/app/presenters/[id]` (character revisions and the "Realistic look" wizard).
 
 A campaign plan (`CampaignPlan`) carries the four-week pilot of K1 (`weeks`: Baseline 2 tours /
 1 worked example, Compare 1/2, Investigate 2/1, Decide 1/2, written by code via
@@ -322,6 +360,63 @@ asset that is not `publicOk`, the disclosure label is present from the first sce
 scene states the price while price copy is suppressed. A render starts only from an approved
 script revision, an approved presenter version, an active rights grant for every asset, and a
 successful cost reservation.
+
+Realistic presenter (`presenter-video.ts`, `presenter-generations.ts`): the owner makes a look
+for a draft character revision of a fictional presenter with one service the workspace has a
+key for (Higgsfield, then xAI; the simulator when neither, and always in the sample workspace).
+The finished identity handle sits in `renderingSettings.presenterVideo`, so the approval binds
+to it, with the owner's likeness attestation and voice grant; the look stays bound to its
+service (a missing key blocks, the face is never made elsewhere). Every provider request is one
+`presenter_generations` row: quoted and reserved first, written ahead (`submitting` commits
+before the paid call, and not while the workspace is paused or the job was asked to stop), never
+resent after an unknown outcome unless the provider documents idempotency (Higgsfield; a 422
+"idempotency key already used" is an unknown outcome too), settled billed, quoted or modeled.
+A look step asked for twice (a double click, a second tab) returns the attempt already on its
+way, and none is paid for while an earlier attempt's outcome is unknown. A submitted request is
+always polled, however late its job runs: the deadline ends only a request still in progress,
+and time the work was paused does not count. A download interrupted by a pause is collected
+after it; only a definitive refusal closes a paid result as unusable. Spoken lines are not made
+while the workspace is paused. Storyboards may carry up to two
+`presenter_shot` scenes (hook and call to action, 2–8 s, no price, no claim); a render with new
+clips waits in `preparing`, reuses finished clips by clip key at no cost, and composes them under
+the disclosure, name plate and captions. Higgsfield completion notices
+(`/api/webhooks/presenter-video?workspace=<id>`) only move the next status check forward; the
+weekly `presenter_gen.reconcile` compares Higgsfield's usage analytics with the quoted costs.
+
+The look wizard (`/app/presenters/[id]`, owner only, on a draft revision): choose the service
+(only those with a key), describe the look (appearance and a fixed wardrobe/set/light line, both
+through the real-person guard and the model's likeness check; the findings show under the
+fields), make candidate faces and pick the front, make the side view and the keyframes (one per
+framing; the first frame of every clip), optionally train a Higgsfield Soul ID, listen to a voice
+sample, keep the stills (`finalizeRealisticLook`: the identity handle goes into the revision),
+then approve with the likeness attestation and the voice grant. Every paid step's confirmation
+shows its quote (`quoteLookSteps`; nothing is reserved until the owner confirms), and the page
+refreshes itself while a step is being made. A request whose answer was lost (`unknown`) is
+resolved there: not created (released), created under a request id (polled again) or the quoted
+cost kept. On the campaign's renders tab each presenter shot shows its status, its cost and how
+that cost is known (billed, quoted, modeled, unbilled estimate, reused), its stills, and, when a
+shot was not made, "Try this shot again" (a new attempt through `requestRender`, quoted first)
+or "Use the name card instead" (`replaceShotWithNameCard`: a new script revision). The render
+confirmation quotes the new clips (`previewPresenterRender`). The quality review's
+`presenter_continuity` item shows each clip's stills at 10, 50 and 90 % beside the keyframe it
+started from, then the references; `soundtrack_fit` fails when a presenter still speaks as its
+scene ends (the words are cut) or the soundtrack is clipped. The simulator makes every clip from
+the approved keyframe it is given (frame 0 is the keyframe), and each reference view in the
+framing asked for. A silent shot's caption is not part of its clip key: changing it reuses the
+clip. The Budget page counts finished clips by settled video compositions (one per video); the
+presenter steps inside them are the per-basis presenter cost lines.
+
+Data model of the realistic presenter: `presenter_generations` (one row per provider request:
+identity stills, Soul ID training, clips and spoken lines; unique on `(workspace, outputKey,
+attemptNo)` and `(workspace, provider, idempotencyKey)`; one cost reservation each); the look in
+`presenter_versions.renderingSettings.presenterVideo` (finished identity handle, part of the
+approval hash) and `presenterVideoDraft` (wizard state); asset kinds `presenter_still`,
+`presenter_clip` and `voice_line`, all private until a render that contains them is approved;
+render status `preparing` and `renders.settings.presenterClips`; storyboard scenes of kind
+`presenter_shot` with `visual.presenter` (framing, camera, action, speech) and `voiceLine` (the
+approved audio, inside the revision's content hash); `ChecklistItem.evidence.assetIds` for the
+continuity item; workspace settings `presenterVideo` (attempts per shot, delete provider copies,
+composing cost, dollar rate).
 
 ### distribution (D1–D5, C5, F5, release 04 scheduling)
 Upload-Post connection, profiles and social accounts. Channel rules. Publications with a bound
@@ -395,7 +490,16 @@ offer. Routes: `/app/ideas`, `/s/[slug]`.
   `on_hold` via holds. Editing = new revision (approval never carries over).
 - **Render**: `queued → rendering → succeeded | failed | cancelled`; `blocked` when the budget
   or a gate refuses it (no cost incurred). A render whose job ended without finishing is closed
-  by the `render.run` ended-hook (§6, jobs).
+  by the `render.run` ended-hook (§6, jobs). With generated presenter shots it starts as
+  `preparing` (one `presenter_gen.run` per new clip) and moves to `queued` when every clip is in;
+  a clip that fails, is moderated or ends unknown moves it to `blocked`.
+- **Presenter generation** (`presenter_generations`): `reserved → submitting` (written ahead and
+  committed before the paid call) `→ submitted → succeeded | failed | moderated | cancelled |
+  expired`; `unknown` when the outcome cannot be known and resending is not documented as safe
+  (never resent; the owner resolves it), or when the provider still reports a submitted request
+  in progress past its deadline (paused time excluded). A submitted request whose result is on
+  an output host not yet allowed stays `submitted` (attention item) until the host is allowed or
+  the provider stops keeping it.
 - **Publication**: `draft → awaiting_approval → approved → queued → publishing → published →
   verified`; `scheduled` (cancellable) ; `exported → verified`; `failed`; `unclear` (provider
   timed out and reconciliation could not confirm, or the provider reported an unknown outcome —
@@ -410,11 +514,12 @@ offer. Routes: `/app/ideas`, `/s/[slug]`.
 |---|---|---|
 | `campaign.build_preview` | marketing | coordinator |
 | `source.import`, `source.refresh`, `offer.extract` | marketing | product_research |
-| `creative.draft`, `render.run`, `export.build` | marketing | creative |
+| `creative.draft`, `render.run`, `presenter_gen.run` (one per provider request: written ahead, sent, polled; a Higgsfield notice wakes it), `export.build` | marketing | creative |
 | `quality.check` | marketing | quality |
 | `publication.release`, `publication.poll`, `publication.reconcile`, `metrics.import` | marketing | distribution |
 | `experiment.evaluate`, `review.weekly` | marketing | measurement |
 | `publication.guard` (cancels a scheduled post on pause, hold or source change) | essential | distribution |
+| `presenter_gen.reconcile` (weekly: Higgsfield usage analytics against the quoted settlements; reads only) | essential | creative |
 | `payment.process_event`, `order.reconcile`, `delivery.send`, `feed.import` | essential | commerce |
 | `retention.sweep`, `feed.watch` | essential | system |
 
@@ -429,7 +534,7 @@ queued publications) in a state from which the work can be started again deliber
   compressed streams and behind `#xx` name escapes; DOCX macros, ActiveX and embedded
   programs), parse with limits and timeouts, store privately under the workspace prefix, never
   serve by raw key. There is no anti-virus engine; a deployment that needs one adds it in front.
-- Request bodies: anonymous POST routes (`/api/t`, `/api/checkout`, the three webhooks) read
+- Request bodies: anonymous POST routes (`/api/t`, `/api/checkout`, the four webhooks) read
   the body with `readBodyText` (`src/lib/body.ts`), which stops and answers 413 once the limit
   is passed, also for chunked bodies without a Content-Length.
 - Response headers (`next.config.ts`): `Content-Security-Policy: frame-ancestors 'self'` (plus
@@ -509,6 +614,11 @@ Copy: plain, specific, no hype. Say what happened and what the owner can do next
 | `UPLOAD_POST_API_KEY` | publishing | simulator |
 | `UPLOAD_POST_WEBHOOK_SECRET` | verifies Upload-Post webhook deliveries | none (`/api/webhooks/upload-post` answers 503) |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | payments | mock checkout |
+| `XAI_API_KEY` | realistic presenter with Grok (xAI), and the preset voice (it also speaks Higgsfield presenter lines) | presenter simulator |
+| `HIGGSFIELD_API_KEY`, `HIGGSFIELD_WEBHOOK_SECRET` | realistic presenter with Higgsfield (`KEY_ID:KEY_SECRET`); `whsec_…` verifies its notices at `/api/webhooks/presenter-video?workspace=<id>` | presenter simulator; polling only without the secret |
+| `PRESENTER_VIDEO_PRICE_OVERRIDES` | JSON array of presenter video price rows added to or replacing the built-in table | built-in prices |
+| `PRESENTER_VIDEO_RESERVE_MARGIN` | margin on xAI presenter reservations (fraction, 0–2) | `0.25` |
+| `HIGGSFIELD_OUTPUT_HOSTS`, `XAI_OUTPUT_HOSTS` | extra hosts (comma separated, `*.example.com` for subdomains) presenter results may be downloaded from | the built-in hosts only |
 | `EMAIL_PROVIDER`, `RESEND_API_KEY`, `EMAIL_FROM` | delivery email | log |
 | `STORAGE_DRIVER`, `STORAGE_DIR` | `db` or `fs` | `db` with Postgres, `fs` with PGlite |
 | `RUN_WORKER` | run the job worker in the web process | `true` |
@@ -531,7 +641,7 @@ Routes are thin. Each directory under `src/app` belongs to one domain; nobody el
 | `/`, `/login`, `/register`, `/invite/[token]`, `(studio)/app/layout.tsx`, `/api/health` | shell |
 | `/app` (owner queue), `/app/activity`, `/app/settings/**` | operations |
 | `/app/products/**`, `/api/uploads` | evidence |
-| `/app/campaigns/**`, `/app/presenters/**`, `/api/media/**` | creative |
+| `/app/campaigns/**`, `/app/presenters/**`, `/api/media/**`, `/api/webhooks/presenter-video` | creative |
 | `/app/publish/**`, `/api/webhooks/upload-post` | distribution |
 | `/app/links/**`, `/app/pages/**`, `/app/experiments/**`, `/go/[slug]`, `/p/[slug]`, `/api/t` | traffic |
 | `/app/orders/**`, `/order/[token]`, `/d/[token]`, `/checkout/mock/[orderId]`, `/api/checkout`, `/api/webhooks/stripe`, `/api/webhooks/mock` | commerce |

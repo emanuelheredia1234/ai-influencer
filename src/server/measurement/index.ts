@@ -11,7 +11,7 @@ export {
   type ExcludedLine,
 } from './dashboard';
 export { A7_NOTE, funnelTable, totalOf, trackedCohort, type FunnelRow, type FunnelTable, type FunnelTotal, type TrackedCohort } from './funnel';
-export { budgetView, type BudgetView, type CeilingLine, type ReservationView } from './budget';
+export { budgetView, type BudgetView, type CeilingLine, type CostBasisLabel, type PresenterCostLine, type ReservationView } from './budget';
 export { H1_CAVEATS, presenterComparison, type PresenterComparison, type PresenterFilters, type PresenterMoney, type PresenterRow } from './presenters';
 export { recommendation, type Recommendation } from './recommendation';
 export { consoleTiles, type ConsoleTiles, type UnusedBudget } from './console';

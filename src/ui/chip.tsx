@@ -57,6 +57,9 @@ export const STATUS_TONES: Readonly<Record<string, ChipTone>> = {
   unsupported: 'held',
   reversed: 'held',
   deny: 'held',
+  // A presenter clip stopped by the provider's moderation, or a paid request whose outcome is lost.
+  moderated: 'held',
+  unknown: 'held',
 
   // review
   review: 'review',
@@ -114,6 +117,11 @@ export const STATUS_TONES: Readonly<Record<string, ChipTone>> = {
   drafting: 'neutral',
   checking: 'neutral',
   rendering: 'neutral',
+  // A render waiting for its presenter clips, and a presenter request on its way.
+  preparing: 'neutral',
+  reserved: 'neutral',
+  submitting: 'neutral',
+  submitted: 'neutral',
   publishing: 'neutral',
   scheduled: 'neutral',
   // An exported file is not a publication until someone verifies the post (REQUIREMENTS D3).

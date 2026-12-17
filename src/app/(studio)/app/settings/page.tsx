@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { getPageCtx } from '@/app/(studio)/app/_lib/ctx';
 import { formatMoney } from '@/lib/money';
-import { getSettings } from '@/server/core';
+import { getSettings, resolvePresenterVideoSettings } from '@/server/core';
 import { PAUSE_KEEPS, PAUSE_STOPS, pauseOverview, RETENTION_LABELS, retentionCoverage } from '@/server/operations';
 import {
   ActionForm,
@@ -21,7 +21,7 @@ import {
   Timestamp,
   type IconName,
 } from '@/ui';
-import { pauseAction, resumeAction, saveSettingsAction } from './actions';
+import { pauseAction, resumeAction, savePresenterVideoSettingsAction, saveSettingsAction } from './actions';
 
 export const metadata: Metadata = { title: 'Settings' };
 
@@ -49,6 +49,7 @@ export default async function SettingsPage() {
   const timeZone = settings.timezone;
   const currency = settings.currency;
   const zones = TIMEZONES.includes(timeZone) ? TIMEZONES : [timeZone, ...TIMEZONES];
+  const presenterVideo = resolvePresenterVideoSettings(settings);
 
   return (
     <>
@@ -205,6 +206,60 @@ export default async function SettingsPage() {
             />
           )}
           <p className="mt-4 text-sm text-slate">The monthly spending limit is set per month on the Budget page.</p>
+        </Card>
+
+        <Card id="presenter-video" eyebrow="AI presenter" title="Realistic presenter clips">
+          {isOwner ? (
+            <ActionForm action={savePresenterVideoSettingsAction} successMessage="Presenter settings saved." aria-label="Realistic presenter settings" className="space-y-4">
+              <p className="text-[0.9375rem] leading-6 text-slate">
+                Clips made with your own Higgsfield or xAI key (Settings → Connections). Each one is quoted and reserved before it is sent, then settled on the bill or the quote.
+              </p>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <TextField
+                  name="maxAttemptsPerShot"
+                  label="Paid attempts per presenter shot"
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  max={10}
+                  defaultValue={String(presenterVideo.maxAttemptsPerShot)}
+                  hint="After this many failed or moderated attempts, change the shot before paying for another."
+                />
+                <MoneyField
+                  name="localRenderCost"
+                  label="Cost of composing a video with generated clips"
+                  currency={currency}
+                  defaultMinor={presenterVideo.localRenderCostMinor}
+                  hint="Composing runs here with FFmpeg; the clips carry their own bills."
+                />
+                {currency === 'USD' ? null : (
+                  <TextField
+                    name="usdRate"
+                    label={`${currency} per US dollar`}
+                    inputMode="decimal"
+                    defaultValue={presenterVideo.usdRate === null ? '' : String(presenterVideo.usdRate)}
+                    hint="The services bill in US dollars. Without a rate no presenter step can be quoted, so none starts. Reservations add 3 %."
+                  />
+                )}
+                <Checkbox
+                  name="deleteProviderCopies"
+                  label="Delete the service’s copy once a result is stored here"
+                  defaultChecked={presenterVideo.deleteProviderCopies}
+                  hint="Higgsfield keeps request files for 7 days unless they are deleted."
+                />
+              </div>
+              <SubmitButton pendingLabel="Saving…">Save presenter settings</SubmitButton>
+            </ActionForm>
+          ) : (
+            <KeyValueRows
+              rows={[
+                { label: 'Paid attempts per shot', value: String(presenterVideo.maxAttemptsPerShot) },
+                { label: 'Composing cost', value: formatMoney(presenterVideo.localRenderCostMinor, currency) },
+                { label: `${currency} per US dollar`, value: presenterVideo.usdRate === null ? null : String(presenterVideo.usdRate) },
+                { label: 'Delete the service’s copy', value: presenterVideo.deleteProviderCopies ? 'Yes' : 'No' },
+              ]}
+            />
+          )}
         </Card>
       </div>
     </>

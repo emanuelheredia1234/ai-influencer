@@ -45,7 +45,8 @@ function text(status: number, message: string): MediaResponse {
   return { status, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' }, body: Buffer.from(message, 'utf8') };
 }
 
-const INLINE = /^(video\/|image\/|text\/vtt|application\/x-subrip)/;
+// Audio plays inline too: a presenter's voice sample and spoken lines are listened to in the console.
+const INLINE = /^(video\/|audio\/|image\/|text\/vtt|application\/x-subrip)/;
 
 function dispositionOf(asset: Asset): string {
   const name = (asset.label || asset.id).replace(/[^\x20-\x7e]/g, '_').replace(/["\\/]/g, '_').slice(0, 120);

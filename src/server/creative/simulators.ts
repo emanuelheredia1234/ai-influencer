@@ -7,9 +7,10 @@
  * fields are used. For Monday Map they return the presenters of REQUIREMENTS P2 and the
  * storyboards of C1 and C2 (the 20-second worked example, four scenes).
  */
-import { registerSimulator, type SimulatorInput } from '@/server/providers/llm';
+import { listSimulatedPurposes, registerSimulator, type SimulatorHandler, type SimulatorInput } from '@/server/providers/llm';
+import { checkPresenterText } from '@/server/providers/presenter-video';
 import type { PresenterProposal } from './presenters';
-import type { ScriptOutput } from './scripts';
+import type { RealisticScriptOutput, ScriptOutput } from './scripts';
 import { PRESENTER_TEMPLATES } from './types';
 
 interface Brief {
@@ -19,6 +20,8 @@ interface Brief {
   usableClaims?: { id: string; kind?: string; text: string }[];
   sampleAssets?: { id: string; page: number }[];
   count?: number;
+  presenter?: { realistic?: boolean; speaks?: boolean } | null;
+  presenterShots?: { framings?: string[] } | null;
 }
 
 function briefOf(input: SimulatorInput): Brief {
@@ -302,8 +305,114 @@ export function simulateScript(input: SimulatorInput): ScriptOutput {
   };
 }
 
+type RealisticScene = RealisticScriptOutput['scenes'][number];
+type ShotDirection = NonNullable<RealisticScene['presenterShot']>;
+
+/**
+ * A presenter with a realistic look (presenter-video design §10.8): the hook moves to a
+ * presenter close-up, product truth stays on the page and offer scenes, and a short presenter
+ * shot carries the call to action without a price or a claim.
+ */
+export function simulateRealisticScript(input: SimulatorInput): RealisticScriptOutput {
+  const brief = briefOf(input);
+  const base = simulateScript(input);
+  const framings = brief.presenterShots?.framings ?? [];
+  const pick = (preferred: ShotDirection['framing']): ShotDirection['framing'] =>
+    framings.includes(preferred) ? preferred : ((['close_up', 'medium', 'medium_wide'] as const).find((f) => framings.includes(f)) ?? preferred);
+  const speech: ShotDirection['speech'] = brief.presenter?.speaks ? 'lip_sync' : 'silent';
+  const plain = (scene: ScriptOutput['scenes'][number]): RealisticScene => ({ ...scene, presenterShot: null });
+  const shot = (startMs: number, endMs: number, line: string, direction: Omit<ShotDirection, 'speech'>): RealisticScene => ({
+    startMs,
+    endMs,
+    onScreen: 'The AI presenter speaks to the camera. Ad and AI presenter labels visible',
+    line,
+    visualKind: 'presenter_shot',
+    sampleAssetId: null,
+    crop: null,
+    highlight: null,
+    handwriting: [],
+    zoom: 'none',
+    claimIds: [],
+    showsPrice: false,
+    presenterShot: { ...direction, speech },
+  });
+  const name = str(brief.product?.name, 'it');
+  const cta = `Tap the link in the post to preview ${name}.`;
+  const [first, ...rest] = base.scenes;
+  // The hook keeps its words and moves to the presenter (3 s); the offer card shortens to make room for the call to action.
+  // A question opens the worked example and the objection; the tour opens on a plain invitation (no product fact).
+  const hookLine = brief.angle === 'worked_example' || brief.angle === 'objection' ? (first?.line ?? `Here is ${name}.`) : `Here is a quick tour of ${name}.`;
+  const middle = (brief.angle === 'worked_example' || brief.angle === 'objection' ? rest : base.scenes).map(plain);
+  const last = middle.at(-1);
+  if (last && last.visualKind === 'offer_card' && last.endMs - last.startMs > 3_000) last.endMs = last.startMs + 3_000;
+  let clock = 3_000;
+  const timed = middle.map((scene) => {
+    const duration = scene.endMs - scene.startMs;
+    const out = { ...scene, startMs: clock, endMs: clock + duration };
+    clock += duration;
+    return out;
+  });
+  return {
+    scenes: [
+      shot(0, 3_000, hookLine, { framing: pick('close_up'), camera: 'slow_push_in', action: 'talks_to_camera' }),
+      ...timed,
+      shot(clock, clock + 3_000, cta, { framing: pick('medium'), camera: 'static', action: 'gestures_down' }),
+    ],
+    captionCopy: base.captionCopy,
+    ctaText: base.ctaText,
+  };
+}
+
+/**
+ * The simulator of `creative.likeness_guard`: the word-level guard again, no model. It is never
+ * the second signal for a live provider (those steps need a real model); it keeps the simulated
+ * flow honest about real names and minors.
+ */
+export function simulateLikenessGuard(input: { documents: readonly { text: string }[] }): {
+  namesRealPerson: boolean;
+  describesMinor: boolean;
+  spans: { text: string; reason: string }[];
+} {
+  let parsed: { texts?: unknown; kinds?: unknown; allowedNames?: unknown } = {};
+  try {
+    parsed = JSON.parse(input.documents[0]?.text ?? '{}') as typeof parsed;
+  } catch {
+    parsed = {};
+  }
+  const texts = Array.isArray(parsed.texts) ? parsed.texts.map((t) => (typeof t === 'string' ? t : '')) : [];
+  const kinds = Array.isArray(parsed.kinds) ? parsed.kinds : [];
+  const names = Array.isArray(parsed.allowedNames) ? parsed.allowedNames.filter((t): t is string => typeof t === 'string') : [];
+  // A spoken line is read with the line rules; a description (appearance, style) as a description.
+  const findings = texts.flatMap((text, i) => (text ? checkPresenterText(kinds[i] === 'line' ? 'line' : 'prompt', text, { allowedNames: names }) : []));
+  const people = findings.filter((f) => f.code === 'real_person_reference');
+  const minors = findings.filter((f) => f.code === 'minor_reference');
+  const spans = [
+    ...people.map((f) => ({ text: f.match.slice(0, 120), reason: 'Reads like the name of a real person.' })),
+    ...minors.map((f) => ({ text: f.match.slice(0, 120), reason: 'Suggests someone under 18.' })),
+  ].slice(0, 10);
+  return { namesRealPerson: people.length > 0, describesMinor: minors.length > 0, spans };
+}
+
+/** The creative domain's stand-ins, by purpose. */
+const CREATIVE_SIMULATORS: Record<string, SimulatorHandler> = {
+  'creative.presenters': simulatePresenters,
+  // A realistic presenter's brief says so; everything else gets the storyboards of C1 and C2 unchanged.
+  'creative.script': (input) => (briefOf(input).presenter?.realistic === true ? simulateRealisticScript(input) : simulateScript(input)),
+  'creative.likeness_guard': simulateLikenessGuard,
+};
+
 /** Deterministic model stand-ins owned by the creative domain. Called once at boot by src/server/register.ts. */
 export function registerCreativeSimulators(): void {
-  registerSimulator('creative.presenters', simulatePresenters);
-  registerSimulator('creative.script', simulateScript);
+  for (const [purpose, handler] of Object.entries(CREATIVE_SIMULATORS)) registerSimulator(purpose, handler);
+}
+
+/**
+ * Make sure the stand-ins exist in this module instance. Next bundles server actions apart from
+ * the instrumentation hook that runs `registerAll()`, and the simulator registry is a module
+ * variable, so a model call made from an action (the likeness check, presenter proposals) could
+ * otherwise find no handler. A handler already registered (a test's replacement) is left as it is.
+ */
+export function ensureCreativeSimulators(): void {
+  const present = new Set(listSimulatedPurposes());
+  for (const [purpose, handler] of Object.entries(CREATIVE_SIMULATORS)) if (!present.has(purpose)) registerSimulator(purpose, handler);
 }

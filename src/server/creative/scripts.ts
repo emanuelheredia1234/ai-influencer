@@ -50,7 +50,11 @@ import {
   type SampleAsset,
 } from '@/server/evidence';
 import { generateJson } from '@/server/providers/llm';
+import { ACTIONS, CAMERAS, FRAMINGS, PRESENTER_SHOT_LIMITS, SPEECH_MODES } from '@/server/providers/presenter-video';
+import { lookOf, presenterDirectionSchema, presenterShotProblems } from './presenter-look';
+import { checkLikeness, draftLookOf, prepareStoryboardSpeech } from './presenter-video';
 import { getPresenterVersion } from './presenters';
+import { ensureCreativeSimulators } from './simulators';
 import {
   ANGLE_LABEL,
   assertCampaignOpen,
@@ -72,32 +76,49 @@ import {
 const fraction = z.number().min(0).max(1);
 const rect = z.object({ x: fraction, y: fraction, w: z.number().gt(0).max(1), h: z.number().gt(0).max(1) });
 const VISUAL_KINDS = ['sample_page', 'title_card', 'offer_card', 'screen_capture', 'presenter_card'] as const;
+/** With a realistic presenter the model may also propose generated presenter shots (hook and CTA only). */
+const REALISTIC_VISUAL_KINDS = [...VISUAL_KINDS, 'presenter_shot'] as const;
+
+const sceneOutputSchema = z.object({
+  startMs: z.number().int().min(0).max(180_000),
+  endMs: z.number().int().min(1).max(180_000),
+  onScreen: z.string().max(600),
+  line: z.string().max(400),
+  visualKind: z.enum(VISUAL_KINDS),
+  sampleAssetId: z.string().max(64).nullable(),
+  crop: rect.nullable(),
+  highlight: rect.extend({ label: z.string().max(60).nullable() }).nullable(),
+  handwriting: z.array(z.object({ text: z.string().max(60), x: fraction, y: fraction })).max(12),
+  zoom: z.enum(['in', 'out', 'none']),
+  claimIds: z.array(z.string().max(64)).max(10),
+  showsPrice: z.boolean(),
+});
 
 /** What the model may write. Everything else (ids, disclosure, dependencies, hash) is code. */
 export const scriptOutputSchema = z.object({
+  scenes: z.array(sceneOutputSchema).min(1).max(12),
+  captionCopy: z.string().max(2200),
+  ctaText: z.string().max(80),
+});
+export type ScriptOutput = z.infer<typeof scriptOutputSchema>;
+
+const presenterShotOutputSchema = z.object({
+  framing: z.enum(FRAMINGS),
+  camera: z.enum(CAMERAS),
+  action: z.enum(ACTIONS),
+  speech: z.enum(SPEECH_MODES),
+});
+
+/** The same, for a presenter with a realistic look: a scene may be a presenter shot with its direction. */
+export const realisticScriptOutputSchema = z.object({
   scenes: z
-    .array(
-      z.object({
-        startMs: z.number().int().min(0).max(180_000),
-        endMs: z.number().int().min(1).max(180_000),
-        onScreen: z.string().max(600),
-        line: z.string().max(400),
-        visualKind: z.enum(VISUAL_KINDS),
-        sampleAssetId: z.string().max(64).nullable(),
-        crop: rect.nullable(),
-        highlight: rect.extend({ label: z.string().max(60).nullable() }).nullable(),
-        handwriting: z.array(z.object({ text: z.string().max(60), x: fraction, y: fraction })).max(12),
-        zoom: z.enum(['in', 'out', 'none']),
-        claimIds: z.array(z.string().max(64)).max(10),
-        showsPrice: z.boolean(),
-      }),
-    )
+    .array(sceneOutputSchema.extend({ visualKind: z.enum(REALISTIC_VISUAL_KINDS), presenterShot: presenterShotOutputSchema.nullable() }))
     .min(1)
     .max(12),
   captionCopy: z.string().max(2200),
   ctaText: z.string().max(80),
 });
-export type ScriptOutput = z.infer<typeof scriptOutputSchema>;
+export type RealisticScriptOutput = z.infer<typeof realisticScriptOutputSchema>;
 
 /** A storyboard scene as the owner may edit it. */
 export const storyboardSceneSchema = z.object({
@@ -107,16 +128,19 @@ export const storyboardSceneSchema = z.object({
   onScreen: z.string().max(600),
   line: z.string().max(400),
   visual: z.object({
-    kind: z.enum(VISUAL_KINDS),
+    kind: z.enum(REALISTIC_VISUAL_KINDS),
     assetId: z.string().max(64).optional(),
     page: z.number().int().min(1).max(10_000).optional(),
     crop: rect.optional(),
     highlight: rect.extend({ label: z.string().max(60).optional() }).optional(),
     handwriting: z.array(z.object({ text: z.string().max(60), x: fraction, y: fraction })).max(12).optional(),
     zoom: z.enum(['in', 'out', 'none']).optional(),
+    presenter: presenterDirectionSchema.optional(),
   }),
   claimIds: z.array(z.string().max(64)).max(10),
   showsPrice: z.boolean().optional(),
+  /** Accepted so an edit can pass scenes back as read; the spoken lines are made again from the words. */
+  voiceLine: z.object({ assetId: z.string().max(100), sha256: z.string().max(64), durationMs: z.number().int().min(0) }).optional(),
 });
 
 const editSchema = z.object({
@@ -216,12 +240,41 @@ export function scriptBrief(sc: ScriptContext): Record<string, unknown> {
     usableClaims: sc.claims.filter((c) => c.usable).map((c) => ({ id: c.id, kind: c.kind, text: claimCopy(c) })),
     sampleAssets: sc.samples.map((s) => ({ id: s.asset.id, page: s.page, label: s.asset.label })),
     presenter: sc.presenter
-      ? { name: sc.presenter.name, archetype: sc.presenter.archetype, fictional: true, voiceStyle: sc.presenterVersion?.voiceStyle ?? '' }
+      ? {
+          name: sc.presenter.name,
+          archetype: sc.presenter.archetype,
+          fictional: true,
+          voiceStyle: sc.presenterVersion?.voiceStyle ?? '',
+          ...(realisticLookOf(sc) ? { realistic: true, speaks: realisticLookOf(sc)!.voice.kind === 'preset' } : {}),
+        }
       : null,
+    ...(realisticLookOf(sc)
+      ? {
+          presenterShots: {
+            beats: ['hook (first scene)', 'call to action (last scene)'],
+            max: PRESENTER_SHOT_LIMITS.maxPerVideo,
+            minSeconds: PRESENTER_SHOT_LIMITS.minMs / 1000,
+            maxSeconds: PRESENTER_SHOT_LIMITS.maxMs / 1000,
+            framings: Object.keys(realisticLookOf(sc)!.keyframes),
+          },
+        }
+      : {}),
     disclosure: sc.disclosure,
     commercialRelationship: sc.relationship,
   };
 }
+
+/** The realistic look of the creative's presenter revision, if it has one. */
+function realisticLookOf(sc: Pick<ScriptContext, 'presenterVersion'>) {
+  return sc.presenterVersion ? lookOf(sc.presenterVersion) : null;
+}
+
+const SHOT_SYSTEM = [
+  'The presenter has a realistic generated look and appears in generated presenter shots (visualKind presenter_shot).',
+  'Use a presenter shot only for the hook (the first scene) or the call to action (the last scene), at most two, each 2 to 8 seconds.',
+  'A presenter shot never states the price and relies on no claim: product facts stay on sample page and offer scenes.',
+  'Give each presenter shot a framing, camera, action and speech from the lists; set presenterShot to null on every other scene.',
+].join(' ');
 
 const SCRIPT_SYSTEM = [
   'You write storyboards for short vertical product videos presented by a fictional AI host.',
@@ -246,8 +299,17 @@ function normalizeTimes<T extends { startMs: number; endMs: number }>(scenes: T[
   });
 }
 
-/** Model output → storyboard. Unknown assets and claims are dropped; price statements are detected in code. */
-export function storyboardFromOutput(output: ScriptOutput, sc: Pick<ScriptContext, 'samples' | 'claims'>): StoryboardScene[] {
+type AnySceneOutput = Omit<ScriptOutput['scenes'][number], 'visualKind'> & {
+  visualKind: (typeof REALISTIC_VISUAL_KINDS)[number];
+  presenterShot?: z.infer<typeof presenterShotOutputSchema> | null;
+};
+
+/**
+ * Model output → storyboard. Unknown assets and claims are dropped; price statements are
+ * detected in code. Presenter shots keep their direction here; the drafting rules (beats, limits,
+ * the look's keyframes, the voice) are applied when the revision is written.
+ */
+export function storyboardFromOutput(output: { scenes: AnySceneOutput[] }, sc: Pick<ScriptContext, 'samples' | 'claims'>): StoryboardScene[] {
   const sampleById = new Map(sc.samples.map((s) => [s.asset.id, s]));
   const claimIds = new Set(sc.claims.map((c) => c.id));
   const scenes = normalizeTimes(output.scenes);
@@ -256,6 +318,7 @@ export function storyboardFromOutput(output: ScriptOutput, sc: Pick<ScriptContex
     const needsAsset = s.visualKind === 'sample_page' || s.visualKind === 'screen_capture';
     const kind = needsAsset && !sample ? 'title_card' : s.visualKind;
     const visual: StoryboardScene['visual'] = { kind };
+    if (kind === 'presenter_shot' && s.presenterShot) visual.presenter = { ...s.presenterShot };
     if (sample && (kind === 'sample_page' || kind === 'screen_capture')) {
       visual.assetId = sample.asset.id;
       visual.page = sample.page;
@@ -382,6 +445,8 @@ async function dependenciesOf(ctx: Ctx, c: RevisionContent, opts: { offerVersion
     const asset = await getAsset(ctx, id);
     if (asset?.rightsGrantId) deps.push({ type: 'rights_grant', id: asset.rightsGrantId });
   }
+  // The approved audio is part of the revision: its files are dependencies like the sample images.
+  for (const id of [...new Set(c.storyboard.flatMap((s) => (s.voiceLine ? [s.voiceLine.assetId] : [])))].sort()) deps.push({ type: 'asset', id });
   if (c.presenterVersionId) deps.push({ type: 'presenter_version', id: c.presenterVersionId });
   return deps;
 }
@@ -520,25 +585,48 @@ async function supersede(ctx: Ctx, old: ScriptRevision, note: string): Promise<v
 }
 
 async function generateStoryboard(ctx: Ctx, sc: ScriptContext, opts: { jobId?: string | null; signal?: AbortSignal; note?: string } = {}) {
-  const { data } = await generateJson(ctx, {
+  ensureCreativeSimulators();
+  const realistic = realisticLookOf(sc) !== null;
+  const request = {
     purpose: 'creative.script',
-    workflow: 'creative',
-    system: SCRIPT_SYSTEM,
+    workflow: 'creative' as const,
+    system: realistic ? `${SCRIPT_SYSTEM} ${SHOT_SYSTEM}` : SCRIPT_SYSTEM,
     documents: [{ id: 'brief', label: 'Creative brief (JSON)', text: JSON.stringify(scriptBrief(sc)) }],
     instruction:
       `Write the storyboard for a ${ANGLE_LABEL[sc.creative.angle].toLowerCase()} of about 20 seconds as JSON: scenes with time ranges, ` +
       'what is on screen, the spoken line or caption, the sample asset to show, overlays (crop, highlight, sample handwriting), the claim ids each scene relies on, ' +
       `then caption copy for the post and one short call to action.${opts.note ? ` ${opts.note}` : ''}`,
-    schema: scriptOutputSchema,
     maxOutputTokens: 6000,
     jobId: opts.jobId ?? null,
     signal: opts.signal,
-  });
+  };
+  const { data } = realistic
+    ? await generateJson(ctx, { ...request, schema: realisticScriptOutputSchema })
+    : await generateJson(ctx, { ...request, schema: scriptOutputSchema });
   return {
     storyboard: storyboardFromOutput(data, sc),
     captionCopy: data.captionCopy.trim(),
     ctaText: data.ctaText.trim(),
   };
+}
+
+/** Presenter-shot rules and spoken lines for a storyboard about to become a revision. */
+async function withSpeech(ctx: Ctx, sc: ScriptContext, storyboard: StoryboardScene[], opts: { signal?: AbortSignal } = {}) {
+  return prepareStoryboardSpeech(ctx, {
+    storyboard,
+    draftLook: draftLookOf(ctx, sc.presenter, sc.presenterVersion, sc.product.name),
+    presenterVersionId: sc.presenterVersion?.id ?? null,
+    campaignId: sc.campaign.id,
+    creativeId: sc.creative.id,
+    creativeCode: sc.creative.code,
+    productId: sc.product.id,
+    signal: opts.signal,
+  });
+}
+
+function noteWith(note: string | null, extra: string[]): string | null {
+  const parts = [note, ...extra].filter((p): p is string => Boolean(p && p.trim()));
+  return parts.length ? parts.join(' ').slice(0, 1000) : null;
 }
 
 /**
@@ -553,15 +641,17 @@ export async function draftScript(ctx: Ctx, creativeId: string, opts: { jobId?: 
   assertCampaignOpen(sc.campaign, 'draft a script');
   await assertNotHeld(ctx, SUBJECT.creative, sc.creative.id);
   const generated = await generateStoryboard(ctx, sc, opts);
+  const spoken = await withSpeech(ctx, sc, generated.storyboard, opts);
   return writeRevision(ctx, {
     ...generated,
+    storyboard: spoken.storyboard,
     disclosureText: sc.disclosure,
     offerVersionId: sc.offer.id,
     presenterVersionId: sc.presenterVersion?.id ?? null,
     creative: sc.creative,
     campaign: sc.campaign,
     origin: 'ai',
-    changeNote: null,
+    changeNote: noteWith(null, spoken.notes),
     replaces: 'drafts',
     productName: sc.product.name,
   });
@@ -637,19 +727,23 @@ export async function regenerateDraft(
     }
   }
   const generated = await generateStoryboard(ctx, sc, { ...opts, note: 'The offer changed; use the current offer facts only.' });
+  const spoken = await withSpeech(ctx, sc, generated.storyboard, opts);
   const fromNo = offerChanged.map((r) => r.revisionNo).sort((a, b) => a - b);
   return writeRevision(ctx, {
     ...generated,
+    storyboard: spoken.storyboard,
     disclosureText: sc.disclosure,
     offerVersionId: sc.offer.id,
     presenterVersionId: sc.presenterVersion?.id ?? null,
     creative: sc.creative,
     campaign: sc.campaign,
     origin: 'regenerated',
-    changeNote:
+    changeNote: noteWith(
       `Regenerated against offer version ${sc.offer.versionNo}` +
-      (fromNo.length ? ` (replaces revision ${fromNo.join(', ')})` : '') +
-      (opts.reason ? `: ${opts.reason}` : '.'),
+        (fromNo.length ? ` (replaces revision ${fromNo.join(', ')})` : '') +
+        (opts.reason ? `: ${opts.reason}` : '.'),
+      spoken.notes,
+    ),
     replaces: offerChanged.map((r) => r.id),
     productName: sc.product.name,
   });
@@ -672,9 +766,12 @@ export async function editScript(ctx: Ctx, revisionId: string, raw: ScriptEdit):
     throw new ConflictError('This revision was replaced. Edit the current revision instead.');
   }
   const sc = await loadScriptContext(ctx, base.creativeId);
-  const storyboard = input.scenes
+  const edited = input.scenes
     ? normalizeTimes(input.scenes).map((s, i) => ({ ...s, id: s.id || `s${i + 1}`, showsPrice: Boolean(s.showsPrice) || sceneStatesPrice(s) }))
     : base.storyboard;
+  // An edited line is spoken again; an unchanged one reuses its audio at no cost.
+  const spoken = await withSpeech(ctx, sc, edited);
+  const storyboard = spoken.storyboard;
   const offerVersionId = base.offerVersionId && base.offerVersionId === sc.offer.id ? base.offerVersionId : sc.offer.id;
   return writeRevision(ctx, {
     storyboard,
@@ -686,9 +783,31 @@ export async function editScript(ctx: Ctx, revisionId: string, raw: ScriptEdit):
     creative: sc.creative,
     campaign: sc.campaign,
     origin: 'owner',
-    changeNote: input.changeNote ?? `Edited revision ${base.revisionNo}.`,
+    changeNote: noteWith(input.changeNote ?? `Edited revision ${base.revisionNo}.`, spoken.notes),
     replaces: [base.id],
     productName: sc.product.name,
+  });
+}
+
+/**
+ * "Use the name card instead": a new revision in which one generated presenter shot becomes the
+ * captions-only presenter card (same line, same timing). Nothing is generated for it; the new
+ * revision needs the owner's approval like any edit.
+ */
+export async function replaceShotWithNameCard(ctx: Ctx, revisionId: string, sceneId: string): Promise<ScriptRevision> {
+  requireRole(ctx, 'editor');
+  const base = await getScriptRevision(ctx, revisionId);
+  if (!base) throw new NotFoundError('Script revision');
+  const scene = base.storyboard.find((s) => s.id === sceneId);
+  if (!scene || scene.visual.kind !== 'presenter_shot') throw new ValidationError('That scene is not a generated presenter shot.');
+  const scenes = base.storyboard.map((s) => {
+    if (s.id !== sceneId) return s;
+    const { presenter: _presenter, ...visual } = s.visual;
+    return { ...s, visual: { ...visual, kind: 'presenter_card' as const } };
+  });
+  return editScript(ctx, base.id, {
+    scenes,
+    changeNote: `Scene ${sceneId} uses the captions-only name card instead of a generated presenter shot.`,
   });
 }
 
@@ -731,7 +850,7 @@ export async function followOfferVersion(
 /* ───────────── approval gates ───────────── */
 
 export interface GateProblem {
-  code: 'claim_not_approved' | 'asset_not_public' | 'missing_disclosure' | 'price_suppressed' | 'personal_experience' | 'held';
+  code: 'claim_not_approved' | 'asset_not_public' | 'missing_disclosure' | 'price_suppressed' | 'personal_experience' | 'held' | 'presenter_shot';
   message: string;
   sceneId?: string;
 }
@@ -784,9 +903,19 @@ export async function scriptGateProblems(ctx: Ctx, revision: ScriptRevision): Pr
       });
     }
   }
-  const { campaign } = await loadCreative(ctx, revision.creativeId);
+  const { creative, campaign } = await loadCreative(ctx, revision.creativeId);
   const product = await getProduct(ctx, campaign.productId);
   const relationship = product?.commercialRelationship ?? 'seller_owned';
+  if (revision.storyboard.some((s) => s.visual.kind === 'presenter_shot')) {
+    // Generated presenter shots: hook and call to action only, at most two, 2–8 s, no price, no
+    // claim, a look with the framing's keyframe, a voice when they talk, and a guarded line.
+    const pvId = creative.presenterVersionId ?? campaign.presenterVersionId;
+    const pv = pvId ? await getPresenterVersion(ctx, pvId) : null;
+    const { look, allowedNames } = draftLookOf(ctx, pv?.presenter ?? null, pv?.version ?? null, product?.name ?? null);
+    for (const p of presenterShotProblems(revision.storyboard, look, { allowedNames })) {
+      problems.push({ code: 'presenter_shot', sceneId: p.sceneId, message: p.message });
+    }
+  }
   for (const message of disclosureProblems(revision.disclosureText, ctx.workspace.settings, relationship)) {
     problems.push({ code: 'missing_disclosure', message });
   }
@@ -838,6 +967,18 @@ export async function approveScript(ctx: Ctx, revisionId: string, note?: string)
     throw new BlockedError(problems[0]!.code, problems.map((p) => p.message).join(' '), { problems });
   }
   const { creative, campaign } = await loadCreative(ctx, revision.creativeId);
+  const shotLines = revision.storyboard.filter((s) => s.visual.kind === 'presenter_shot' && s.line.trim()).map((s) => s.line);
+  if (shotLines.length > 0) {
+    // The realistic presenter speaks these words: the model's likeness check is the second signal
+    // after the word-level guard (presenter-video design §11). Outside any transaction.
+    const pvId = creative.presenterVersionId ?? campaign.presenterVersionId;
+    const pv = pvId ? await getPresenterVersion(ctx, pvId) : null;
+    const product = await getProduct(ctx, campaign.productId);
+    const { allowedNames } = draftLookOf(ctx, pv?.presenter ?? null, pv?.version ?? null, product?.name ?? null);
+    // On a real model when one is set up. A live service is never paid on the simulated check: the
+    // render request checks these lines again on a real model before any clip is reserved.
+    await checkLikeness(ctx, shotLines.map((text) => ({ subject: 'line' as const, text })), allowedNames, { live: false });
+  }
   return ctx.db(async (tx) => {
     const approval = await requestApproval(ctx, {
       subjectType: SUBJECT.scriptRevision,

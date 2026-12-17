@@ -26,6 +26,7 @@ const CONNECTIONS = [
   { role: 'Payments', name: 'Stripe', mode: 'Simulator, with a test checkout' },
   { role: 'Model', name: 'Language model', mode: 'Simulator' },
   { role: 'Email', name: 'Delivery email', mode: 'Test outbox: kept, not sent' },
+  { role: 'AI presenter', name: 'Higgsfield or Grok (xAI)', mode: 'Simulator' },
 ] as const;
 
 const PARAGRAPH = 'mt-4 max-w-[36em] text-[1.0625rem] leading-[1.65] text-slate max-[420px]:text-base';
@@ -65,7 +66,7 @@ export function TryIt({ signupOpen, samples, samplePages }: { signupOpen: boolea
             id="try-title"
           />
           <p className={PARAGRAPH}>
-            Built-in simulators stand in for Upload-Post, Stripe, the language model and email, so nothing is posted, charged or sent until
+            Built-in simulators stand in for Upload-Post, Stripe, the language model, email and the realistic AI presenter, so nothing is posted, charged or sent until
             {signupOpen ? ' you connect your own accounts.' : ' the owner connects their own accounts.'}
           </p>
           {samples ? (
@@ -106,7 +107,7 @@ export function TryIt({ signupOpen, samples, samplePages }: { signupOpen: boolea
             <ConnectionList />
           </Panel>
         </Vignette>
-        <Disclosure className="sm:hidden" summary="Connections: four simulators, no keys yet">
+        <Disclosure className="sm:hidden" summary="Connections: five simulators, no keys yet">
           <div className="rounded-[20px] border border-line bg-white p-4">
             <ConnectionList />
           </div>

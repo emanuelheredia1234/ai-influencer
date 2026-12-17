@@ -72,6 +72,7 @@ describe('console routes', () => {
     '/app/campaigns/new',
     '/app/campaigns/[id]',
     '/app/presenters',
+    '/app/presenters/[id]',
     '/app/publish',
     '/app/publish/accounts',
     '/app/publish/[id]',

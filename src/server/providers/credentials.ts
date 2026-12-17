@@ -26,6 +26,9 @@ export const CREDENTIAL_PROVIDERS = {
   anthropic: { env: 'ANTHROPIC_API_KEY', label: 'Anthropic API key' },
   gemini: { env: 'GEMINI_API_KEY', label: 'Gemini API key' },
   resend: { env: 'RESEND_API_KEY', label: 'Resend API key' },
+  xai: { env: 'XAI_API_KEY', label: 'xAI API key' },
+  higgsfield: { env: 'HIGGSFIELD_API_KEY', label: 'Higgsfield API key (key ID:secret)' },
+  higgsfield_webhook: { env: 'HIGGSFIELD_WEBHOOK_SECRET', label: 'Higgsfield webhook signing secret (whsec_…)' },
 } as const;
 
 export type CredentialProvider = keyof typeof CREDENTIAL_PROVIDERS;

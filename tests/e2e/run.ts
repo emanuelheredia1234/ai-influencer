@@ -65,7 +65,7 @@ function serverEnv(port: number, baseUrl: string, dataDir: string, seedDemo: boo
   for (const name of Object.keys(env)) {
     if (
       /^(DATABASE_URL|TEST_DATABASE_URL|ALLOW_SIGNUP|APP_ALLOWED_ORIGINS|NODE_ENV|RLS_MODE)$/.test(name) ||
-      /^(REPL_|REPLIT_|STRIPE_|ANTHROPIC_|GEMINI_|UPLOAD_POST_|RESEND_|EMAIL_|LLM_)/.test(name)
+      /^(REPL_|REPLIT_|STRIPE_|ANTHROPIC_|GEMINI_|UPLOAD_POST_|RESEND_|EMAIL_|LLM_|XAI_|HIGGSFIELD_|PRESENTER_VIDEO_)/.test(name)
     ) {
       delete env[name];
     }

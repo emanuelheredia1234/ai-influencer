@@ -392,6 +392,11 @@ function ChapterPresenter() {
             </span>{' '}
             “Ad for Monday Map • AI presenter” sits at the top of every frame, from the first to the last.
           </Body>
+          <Body dark>
+            With your own Higgsfield or xAI API key, a presenter can also be a realistic, fictional AI person with the same face in every video: you describe the
+            look and approve it once. Its shots open and close a video, labeled as AI like every presenter, while the product stays on the page scenes. Without a
+            key, the studio draws the page demonstration as before.
+          </Body>
           <ul aria-label="Sample presenters" className="mt-7 grid gap-3">
             <Presenter
               avatar="av-nora"

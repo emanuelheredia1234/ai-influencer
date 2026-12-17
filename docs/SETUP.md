@@ -85,6 +85,42 @@ stripe listen --forward-to localhost:3000/api/webhooks/stripe
 # store the printed whsec_… as STRIPE_WEBHOOK_SECRET and restart
 ```
 
+### Realistic AI presenter (optional)
+
+Without a key, a presenter is drawn by the studio (captions and a name plate over the page), and
+the presenter page offers a plainly simulated "realistic look" so every step can be tried; its
+videos are marked simulated and are never published. For a realistic fictional AI person with
+the same face in every video, add the workspace's own key on Settings → Connections (or, for the
+deployment's own workspace, in the environment):
+
+| Variable | What it is |
+|---|---|
+| `XAI_API_KEY` | An xAI API key (console.x.ai). One key makes the stills, talking clips with lip sync and a preset voice, and speaks lines in that voice. |
+| `HIGGSFIELD_API_KEY` | `KEY_ID:KEY_SECRET` from open.higgsfield.ai. A trained look (Soul ID) and talking shots that follow the approved line; speech needs the xAI key (without it Higgsfield shots are silent and the captions carry the words). |
+| `HIGGSFIELD_WEBHOOK_SECRET` | The `whsec_…` secret revealed in the Higgsfield console. It verifies completion notices at `/api/webhooks/presenter-video?workspace=<workspace id>`; without it the app polls. |
+| `PRESENTER_VIDEO_PRICE_OVERRIDES` | Optional JSON array of price rows (`provider`, `model`, `unit`: second, image, request or char, `usd`) that replace or add to the built-in list prices. |
+| `PRESENTER_VIDEO_RESERVE_MARGIN` | Optional margin on xAI reservations, a fraction from 0 to 2 (default `0.25`); xAI steps settle on the cost each result reports. |
+| `HIGGSFIELD_OUTPUT_HOSTS`, `XAI_OUTPUT_HOSTS` | Optional extra host names (comma separated; `*.example.com` for its subdomains) that results may be downloaded from, added to the built-in lists. Higgsfield's API output host is not documented: when a paid result waits on an unknown host, Settings shows an attention item naming it; add it here and restart, and the result is collected on the next check while the service keeps it. |
+
+A live look also needs a language model key (`ANTHROPIC_API_KEY` or `GEMINI_API_KEY`, or a
+workspace key): every description and spoken line is checked for real people and anyone under 18
+by a real model before Higgsfield or xAI is paid. Without one, only the simulated look is offered.
+
+Both are paid APIs with accounts of their own: a Higgsfield website plan or a consumer Grok
+subscription does not include API usage. Turn on "Exclude data from training" in the Higgsfield
+console. The look is made with one service and stays bound to it; the workspace default when both
+keys exist is Higgsfield. Every step is quoted and reserved from the month's budget before it is
+sent (list prices checked on 2026-12-16): xAI video $0.08 per second, images $0.04 each (edits
+bill the input images too), speech $15 per million characters, so a look costs about $0.40 and a
+3-second talking shot about $0.24; Higgsfield Soul 2 images $0.0057, a Soul ID $2.50, Wan 2.6
+talking clips $0.0752 per second with a 5-second minimum (about $0.38 a shot). Composing the video
+runs here with FFmpeg, which presenter clips need: without FFmpeg a live service is never paid for
+clips. Owner settings (paid attempts per shot, the dollar rate of a workspace not in US dollars,
+deleting the service's copy) are on Settings.
+
+Webhooks reach the app only at a public HTTPS address (`APP_URL`); locally the app polls, which
+is enough for development.
+
 ## Tests
 
 ```bash
@@ -124,6 +160,8 @@ including a mock purchase and its download) against a server started with `SEED_
 every other spec against one started with `SEED_DEMO=false`. `E2E_SEED_DEMO=0` skips the demo
 spec. `tests/e2e/owner-journey.e2e.ts` walks the owner's whole journey at 360 px in a fresh
 workspace with simulators (PDF upload to a paid, attributed test order); it waits on background
-jobs, so it asks for up to 15 minutes. `E2E_SERVER=start` runs the specs against `next start`
+jobs, so it asks for up to 15 minutes. `tests/e2e/presenter.e2e.ts` makes a realistic presenter
+look on the simulator at 360 × 800 (describe, faces, keyframes, voice, approval), renders a script
+with presenter shots and checks the clips, their costs and the continuity item. `E2E_SERVER=start` runs the specs against `next start`
 after `npm run build`.
 Playwright's Chromium must already be installed on the machine.

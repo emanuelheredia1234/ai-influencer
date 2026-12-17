@@ -114,6 +114,18 @@ describe.each(VARIANTS)('landing page (sign-up open: $signupOpen, samples: $samp
     expect(text($, 'footer')).toContain('Presenters are fictional AI hosts and are always labeled.');
   });
 
+  it('says a realistic presenter needs the owner’s own key, keeps one face, is never a real person and is always labeled', () => {
+    const words = text($, 'body');
+    expect(words).toContain('With your own Higgsfield or xAI API key, a presenter can also be a realistic, fictional AI person with the same face in every video');
+    expect(words).toContain('labeled as AI like every presenter');
+    expect(words).toContain('Without a key, the studio draws the page demonstration as before.');
+    expect(words).toContain('never a real person’s likeness');
+    expect(words).toContain('A realistic AI presenter needs your own Higgsfield or xAI API key, paid and billed by those services');
+    // The connections screen lists the presenter among the simulators.
+    expect(text($, '#try')).toContain('Higgsfield or Grok (xAI)');
+    expect(text($, '#try')).toContain('five simulators');
+  });
+
   it('offers the right doors for the deployment', () => {
     const hrefsOf = (label: RegExp) =>
       $('a')

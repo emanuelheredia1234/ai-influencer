@@ -22,6 +22,7 @@ The requirements are in [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) and the des
 | 03 Paid order | First-party landing pages, tracked links (`/go/<slug>`), sessions and consent, Stripe or mock checkout, webhooks verified on the raw body and processed once, entitlements, short-lived downloads, refunds by refund ID, order event history. |
 | 04 Optimization | Revenue dashboard (contribution after listed costs, per-video funnel, conversion per tracked session, what the chart excludes), budget and ledger, presenter comparison, recommendations that stop when the order feed is missing or quiet, landing-page tests with a stopping rule and rollback, Upload-Post publishing with reconciliation and reversible scheduling. |
 | 05 Expansion | Product creation mode (request themes, concepts, private samples, demand signals), more presenters, seller and affiliate feeds, portfolio across products with common costs counted once, owner queue and weekly review. |
+| Realistic AI presenter | Optional: a realistic, fictional AI person with the same face (and voice) in every video, made with the workspace's own Higgsfield or xAI API key through a "Realistic look" wizard (describe, pick the face, keyframes, voice sample, attest and approve). Presenter shots open and close a video under the disclosure, name plate and captions; every step is quoted and reserved first. Without a key the studio draws the presenter as before. |
 
 ## Quick start
 
@@ -116,6 +117,11 @@ All are optional for local use. A template without values is in [.env.example](.
 | `UPLOAD_POST_API_KEY` | publishing | simulator |
 | `UPLOAD_POST_WEBHOOK_SECRET` | verifies Upload-Post webhook deliveries (`whsec_…` from Upload-Post) | none (webhook answers 503) |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | payments | mock checkout |
+| `XAI_API_KEY` | realistic AI presenter with Grok (xAI): stills, talking clips, and the preset voice (also speaks Higgsfield presenter lines). A paid API, billed by xAI | presenter simulator |
+| `HIGGSFIELD_API_KEY`, `HIGGSFIELD_WEBHOOK_SECRET` | realistic AI presenter with Higgsfield (`KEY_ID:KEY_SECRET`, a separate paid API account), and the `whsec_…` secret that verifies its completion notices at `/api/webhooks/presenter-video` | presenter simulator; without the secret the app polls |
+| `PRESENTER_VIDEO_PRICE_OVERRIDES` | JSON array of presenter video price rows (`provider`, `model`, `unit`, `usd`) that replace or add to the built-in table | built-in prices |
+| `PRESENTER_VIDEO_RESERVE_MARGIN` | margin added to xAI presenter reservations (a fraction, 0–2), settled on the bill | `0.25` |
+| `HIGGSFIELD_OUTPUT_HOSTS`, `XAI_OUTPUT_HOSTS` | extra host names (comma separated, `*.example.com` for subdomains) presenter results may be downloaded from | the built-in hosts only |
 | `EMAIL_PROVIDER`, `RESEND_API_KEY`, `EMAIL_FROM` | delivery email | log |
 | `STORAGE_DRIVER`, `STORAGE_DIR` | `db` or `fs` | `db` with Postgres, `fs` with PGlite |
 | `RUN_WORKER` | run the job worker in the web process | `true` |
@@ -131,8 +137,8 @@ All are optional for local use. A template without values is in [.env.example](.
 
 Workspace owners can also enter their own keys on Settings → Connections; a workspace key wins
 over the environment variable. The provider keys in the environment (`UPLOAD_POST_API_KEY`,
-`STRIPE_*`, model and Resend keys) apply only to the deployment's own workspace, the one the
-first account created. Workspaces created later through `ALLOW_SIGNUP=true` use only the keys
+`STRIPE_*`, model, Resend, xAI and Higgsfield keys) apply only to the deployment's own workspace,
+the one the first account created. Workspaces created later through `ALLOW_SIGNUP=true` use only the keys
 their owners enter, so they never see the operator's social accounts or Stripe account.
 
 ## Simulated vs live
@@ -148,13 +154,15 @@ simulated: the list of connections still using test credentials (I3).
 | Payments | Mock checkout at `/checkout/mock/<order>` with signed mock events | `STRIPE_SECRET_KEY` (test `sk_test_…` first) and `STRIPE_WEBHOOK_SECRET` for the endpoint `/api/webhooks/stripe` |
 | Publishing | Upload-Post simulator (profiles, accounts, uploads, status, analytics) | `UPLOAD_POST_API_KEY`, plus `UPLOAD_POST_WEBHOOK_SECRET` for `/api/webhooks/upload-post`. TikTok needs a paid Upload-Post plan |
 | Email | Logged to the test outbox, not sent | `EMAIL_PROVIDER=resend`, `RESEND_API_KEY`, `EMAIL_FROM` |
+| Realistic AI presenter | The presenter is drawn (captions and a name plate over the page); a plainly simulated look can be tried, and the videos it appears in are never published | `XAI_API_KEY` and/or `HIGGSFIELD_API_KEY` (`KEY_ID:KEY_SECRET`), plus `HIGGSFIELD_WEBHOOK_SECRET` for signed notices at `/api/webhooks/presenter-video`, and a model key (the likeness check runs on a real model before a live service is paid). Paid APIs billed by xAI and Higgsfield, separate from any website plan or consumer subscription; Higgsfield speaks only with an xAI key. Details in [docs/SETUP.md](docs/SETUP.md#realistic-ai-presenter-optional) |
 
 Sample workspaces never switch: they always use the simulators.
 
 ### I3: what is still simulated or on test credentials
 
 Out of the box (no keys): model calls, renders without FFmpeg, payments (mock checkout),
-publishing (Upload-Post simulator) and email (test outbox) are simulated. With keys added:
+publishing (Upload-Post simulator), email (test outbox) and the realistic presenter (presenter
+simulator) are simulated. With keys added:
 Stripe keys starting `sk_test_` are test mode and their orders are marked as test orders;
 Upload-Post and model keys are live as soon as they are set. Settings → Connections shows the
 current state of each one for the workspace you are in.

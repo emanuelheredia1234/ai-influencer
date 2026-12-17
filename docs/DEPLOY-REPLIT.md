@@ -45,11 +45,16 @@ republish).
 | `UPLOAD_POST_WEBHOOK_SECRET` | the `whsec_…` Upload-Post shows for the account webhook (step 6) |
 | `ANTHROPIC_API_KEY` or `GEMINI_API_KEY` | model provider (optional; the simulator runs without) |
 | `RESEND_API_KEY` | with `EMAIL_PROVIDER=resend` and `EMAIL_FROM`, for delivery emails (optional) |
+| `XAI_API_KEY` | xAI API key for the realistic AI presenter and its voice (optional, step 7; a live look also needs the model key above) |
+| `HIGGSFIELD_API_KEY` | Higgsfield API key as `KEY_ID:KEY_SECRET` for the realistic AI presenter (optional, step 7) |
+| `HIGGSFIELD_WEBHOOK_SECRET` | the `whsec_…` revealed in the Higgsfield console, for its completion notices (optional, step 7) |
 
 Configuration (non-secret): `APP_URL=https://<name>.replit.app` for the published app (or the
 custom domain), `APP_ALLOWED_ORIGINS` for a custom domain, `SEED_DEMO=false` if the sample
-workspaces are not wanted. Keep a private copy of the production values: unpublishing deletes
-them.
+workspaces are not wanted, and optionally `PRESENTER_VIDEO_PRICE_OVERRIDES` (JSON price rows for
+the presenter services), `PRESENTER_VIDEO_RESERVE_MARGIN` (default `0.25`) and
+`HIGGSFIELD_OUTPUT_HOSTS` / `XAI_OUTPUT_HOSTS` (extra hosts presenter results may be downloaded
+from). Keep a private copy of the production values: unpublishing deletes them.
 
 ## 3. Run in the workspace
 
@@ -106,7 +111,46 @@ acknowledged and processed once, so Stripe's retries and a VM replaced by a repu
    not TikTok (uploads are refused). Direct publishing is enabled per account only after its
    private access test passes (Publish → Accounts).
 
-## 7. Check
+## 7. Realistic AI presenter (optional)
+
+Without these keys the studio draws the presenter (captions and a name plate over the page) and
+offers only a plainly simulated look, which is never published. With them, a presenter can be a
+realistic, fictional AI person with the same face in every video, always labeled as AI.
+
+1. Both services are **paid APIs with accounts of their own**, billed by xAI and Higgsfield. A
+   Higgsfield website plan or a consumer Grok subscription does not include API usage.
+   - xAI: create an API key in the xAI console and fund the API account. One key makes the
+     stills, talking clips with lip sync in a preset voice, and the voice-over in that voice.
+   - Higgsfield: create a key at open.higgsfield.ai (a separate API account with a prepaid
+     US-dollar balance) and store it as `KEY_ID:KEY_SECRET`. In the Higgsfield console turn on
+     **Exclude data from training**, and reveal the webhook signing secret (`whsec_…`).
+     Higgsfield presenter shots speak only with an xAI key; without one they are silent and the
+     captions carry the words.
+2. Put the keys in Production app secrets (`XAI_API_KEY`, `HIGGSFIELD_API_KEY`,
+   `HIGGSFIELD_WEBHOOK_SECRET`) for the deployment's own workspace, or let each workspace owner
+   enter its own on Settings → Connections. A live look also needs a model key
+   (`ANTHROPIC_API_KEY` or `GEMINI_API_KEY`): the likeness check runs on a real model before any
+   presenter service is paid. Publish again.
+3. Completion notices: the app sends this address with every Higgsfield request, so nothing is
+   registered in Higgsfield:
+
+   ```
+   https://<name>.replit.app/api/webhooks/presenter-video?workspace=<workspace id>
+   ```
+
+   Settings → Connections shows the exact address of each workspace. Deliveries are verified
+   with the `whsec_…` secret and only move the next status check forward; without the secret, or
+   without a public HTTPS `APP_URL`, the app polls instead.
+4. FFmpeg must be available (it is, from `[nix] packages`): clips are composed here, and a live
+   service is never paid for clips that could not be composed.
+5. Costs: each step is quoted and reserved from the month's budget before it is sent, then
+   settled on the bill (xAI) or the quote (Higgsfield reports no cost per request). At list prices
+   on 2026-12-16 a look costs about $0.40 with xAI, a few cents with Higgsfield, or about $2.60
+   with a trained Higgsfield Soul ID ($2.50 of it the training); a 3-second xAI talking shot about
+   $0.24, a Higgsfield one about $0.38 (5-second minimum). Update prices without a deploy through
+   `PRESENTER_VIDEO_PRICE_OVERRIDES`.
+
+## 8. Check
 
 Open `https://<name>.replit.app/api/health?deep=1`: database reachable (and whether row-level
 security is enforced), storage, FFmpeg, worker running, where `APP_SECRET` comes from. Then make

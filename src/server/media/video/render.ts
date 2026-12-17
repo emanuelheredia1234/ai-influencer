@@ -2,13 +2,15 @@
  * renderVideo and renderStill: the calling-thread side of the renderer.
  *
  * The frames are drawn in a worker thread (see ../workers/video-worker.ts), which also runs
- * FFmpeg. This side validates the spec, owns the temporary directory, relays progress, and
- * guarantees the ending: on success, failure, timeout or cancellation the FFmpeg process is
- * gone, the worker is gone and the temporary directory is removed.
+ * FFmpeg: the encoder, and a decoder for each presenter clip while its scene is drawn. This
+ * side validates the spec, owns the temporary directory (where the clips and the soundtrack are
+ * written for FFmpeg), relays progress, and guarantees the ending: on success, failure, timeout
+ * or cancellation every FFmpeg process is gone, the worker is gone and the temporary directory
+ * is removed.
  */
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
@@ -17,6 +19,8 @@ import { MediaError } from '../errors';
 import { assertFontsPresent, FONT_FACES } from '../fonts';
 import { fontsDir, workerFile } from '../paths';
 import type { VideoWorkerData, VideoWorkerMessage } from '../workers/protocol';
+import { crossfadeFrameCount, middleFrame, sceneTimings } from '../workers/timeline';
+import { decodeClipFrame } from './clip';
 import { buildEncodeArgs, detectFfmpeg } from './ffmpeg';
 import { probeVideo } from './probe';
 import { resolveVideoSpec, type ResolvedVideo, type VideoSpec } from './spec';
@@ -47,20 +51,26 @@ export interface RenderOptions {
 
 export interface RenderOutput {
   mp4: Buffer;
-  /** A frame from the middle of the thumbnail scene, straight from the canvas (exact colors). */
+  /**
+   * A frame from the middle of the thumbnail scene, straight from the canvas (exact colors),
+   * with the labels and the caption on it; on a presenter scene, the clip's frame at that moment.
+   */
   thumbnailPng: Buffer;
   durationMs: number;
   width: number;
   height: number;
   fps: number;
-  /** sha256 over the spec, the images, the renderer version and the encode settings. */
+  /** sha256 over the spec, the images, the presenter clips, the soundtrack, the renderer version and the encode settings. */
   inputHash: string;
   /** sha256 of `mp4`. Depends on the FFmpeg build, so it can differ between machines. */
   outputSha256: string;
   captionsSrt: string;
   captionsVtt: string;
   ffmpegVersion: string;
-  /** Things the owner may want to know: characters that could not be drawn, a length no platform accepts. */
+  /**
+   * Things the owner may want to know: characters that could not be drawn, a length no platform
+   * accepts, a presenter clip shorter than its scene (its last frame held).
+   */
   warnings: string[];
 }
 
@@ -139,8 +149,9 @@ function inTurn<T>(signal: AbortSignal | undefined, task: () => Promise<T>): Pro
  * Render a spec to an MP4 ready for TikTok, Reels and Shorts (see ENCODE in ./ffmpeg).
  *
  * Throws ValidationError for a bad spec and MediaError for everything else:
- * `ffmpeg_unavailable`, `render_failed`, `timeout`, `aborted`, or `unreadable` / `too_large`
- * for an image that cannot be used.
+ * `ffmpeg_unavailable`, `render_failed` (also for a presenter clip that does not decode),
+ * `timeout`, `aborted`, or `unreadable` / `too_large` for an image, a presenter clip or the
+ * soundtrack that cannot be used.
  */
 export async function renderVideo(input: VideoSpec, opts: RenderOptions = {}): Promise<RenderOutput> {
   const resolved = resolveVideoSpec(input);
@@ -160,23 +171,39 @@ async function runRender(resolved: ResolvedVideo, ffmpeg: { path: string; versio
   const dir = await mkdtemp(path.join(opts.workDir ?? os.tmpdir(), 'studio-render-'));
   const outFile = path.join(dir, 'out.mp4');
   const cancel = new Int32Array(new SharedArrayBuffer(4));
-  const images = copyImages(resolved.images);
-  const data: VideoWorkerData = {
-    op: 'render',
-    spec,
-    images,
-    fontsDir: fontsDir(),
-    fonts: [...FONT_FACES],
-    ffmpegPath: ffmpeg.path,
-    ffmpegArgs: buildEncodeArgs({ width: spec.width, height: spec.height, fps: spec.fps, durationMs: resolved.totalMs, outFile }),
-    outFile,
-    thumbnailSceneIndex: resolved.thumbnailScene,
-    cancel,
-  };
 
   let worker: Worker | undefined;
   let ffmpegPid: number | undefined;
+  /** Presenter clip decoders the worker started and has not yet seen exit. */
+  const decoderPids = new Set<number>();
   try {
+    // FFmpeg reads the clips and the soundtrack as files; the worker gets their paths only.
+    const clipFiles: string[] = [];
+    for (const [i, bytes] of resolved.clips.entries()) {
+      const clipFile = path.join(dir, `clip-${i + 1}.mp4`);
+      await writeFile(clipFile, bytes);
+      clipFiles.push(clipFile);
+    }
+    let audioFile: string | undefined;
+    if (resolved.audio) {
+      audioFile = path.join(dir, 'soundtrack.wav');
+      await writeFile(audioFile, resolved.audio);
+    }
+    const images = copyImages(resolved.images);
+    const data: VideoWorkerData = {
+      op: 'render',
+      spec,
+      images,
+      fontsDir: fontsDir(),
+      fonts: [...FONT_FACES],
+      ffmpegPath: ffmpeg.path,
+      ffmpegArgs: buildEncodeArgs({ width: spec.width, height: spec.height, fps: spec.fps, durationMs: resolved.totalMs, outFile, ...(audioFile ? { audioFile } : {}) }),
+      outFile,
+      thumbnailSceneIndex: resolved.thumbnailScene,
+      cancel,
+      ...(clipFiles.length > 0 ? { clipFiles } : {}),
+    };
+
     const done = await new Promise<Extract<VideoWorkerMessage, { type: 'done'; op: 'render' }>>((resolve, reject) => {
       const w = new Worker(file, { workerData: data, transferList: images.map((image) => image.buffer as ArrayBuffer), stdout: true, stderr: true });
       worker = w;
@@ -202,6 +229,7 @@ async function runRender(resolved: ResolvedVideo, ffmpeg: { path: string; versio
         stopping = reason;
         Atomics.store(cancel, 0, 1);
         if (ffmpegPid) killQuietly(ffmpegPid);
+        for (const pid of decoderPids) killQuietly(pid);
         graceTimer = setTimeout(() => settle(reason), STOP_GRACE_MS);
       };
       const onAbort = () => stop(new MediaError('aborted', 'The render was cancelled.'));
@@ -216,6 +244,11 @@ async function runRender(resolved: ResolvedVideo, ffmpeg: { path: string; versio
         if (message.type === 'ffmpeg') {
           ffmpegPid = message.pid;
           if (stopping) killQuietly(message.pid);
+        } else if (message.type === 'decoder') {
+          decoderPids.add(message.pid);
+          if (stopping) killQuietly(message.pid);
+        } else if (message.type === 'decoder_exit') {
+          decoderPids.delete(message.pid);
         } else if (message.type === 'progress') {
           if (stopping) return;
           try {
@@ -263,16 +296,41 @@ async function runRender(resolved: ResolvedVideo, ffmpeg: { path: string; versio
   } finally {
     // Whatever happened: no FFmpeg, no worker, no files.
     if (ffmpegPid && isAlive(ffmpegPid)) killQuietly(ffmpegPid);
+    for (const pid of decoderPids) if (isAlive(pid)) killQuietly(pid);
     await worker?.terminate().catch(() => undefined);
     await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 }
 
 /**
- * One frame from the middle of a scene as a PNG, for storyboard previews. Needs no FFmpeg and
- * costs nothing. `width` scales the 1080 px frame down.
+ * The frame of a presenter clip that a still of its scene shows (the scene's middle frame), or
+ * null where FFmpeg is missing or the frame does not decode: the still then shows the scene's
+ * plain background in its place.
  */
-export async function renderStill(input: VideoSpec, sceneIndex: number, opts: { width?: number; signal?: AbortSignal } = {}): Promise<Buffer> {
+async function stillClipFrame(resolved: ResolvedVideo, sceneIndex: number, opts: { signal?: AbortSignal; ffmpegPath?: string }): Promise<Uint8Array | null> {
+  const { spec } = resolved;
+  const layer = spec.scenes[sceneIndex]?.video;
+  const mp4 = layer ? resolved.clips[layer.clip] : undefined;
+  if (!mp4) return null;
+  const { timings } = sceneTimings(spec.scenes.map((scene) => scene.durationMs), spec.fps);
+  const timing = timings[sceneIndex]!;
+  const local = middleFrame(timing, crossfadeFrameCount(spec.crossfadeMs, spec.fps, timings)) - timing.startFrame;
+  try {
+    const rgba = await decodeClipFrame(mp4, (local * 1000) / spec.fps, { width: spec.width, height: spec.height, timeoutMs: 30_000, ...(layer?.matrix ? { matrix: layer.matrix } : {}), ...opts });
+    // Its own buffer, so it can be handed to the worker.
+    return rgba ? new Uint8Array(rgba) : null;
+  } catch (error) {
+    if (error instanceof MediaError && error.code === 'aborted') throw new MediaError('aborted', 'The preview was cancelled.');
+    return null;
+  }
+}
+
+/**
+ * One frame from the middle of a scene as a PNG, for storyboard previews. Costs nothing, and
+ * needs no FFmpeg unless the scene shows a presenter clip (one frame of it is decoded; without
+ * FFmpeg the scene's background stands in). `width` scales the 1080 px frame down.
+ */
+export async function renderStill(input: VideoSpec, sceneIndex: number, opts: { width?: number; signal?: AbortSignal; ffmpegPath?: string } = {}): Promise<Buffer> {
   const resolved = resolveVideoSpec(input);
   if (!Number.isInteger(sceneIndex) || sceneIndex < 0 || sceneIndex >= resolved.spec.scenes.length) {
     throw new RangeError(`sceneIndex must be between 0 and ${resolved.spec.scenes.length - 1}.`);
@@ -281,6 +339,7 @@ export async function renderStill(input: VideoSpec, sceneIndex: number, opts: { 
   if (opts.signal?.aborted) throw new MediaError('aborted', 'The preview was cancelled.');
   assertFontsPresent();
   const file = workerPath();
+  const clipFrame = await stillClipFrame(resolved, sceneIndex, { ...(opts.signal ? { signal: opts.signal } : {}), ...(opts.ffmpegPath ? { ffmpegPath: opts.ffmpegPath } : {}) });
   const images = copyImages(resolved.images);
   const data: VideoWorkerData = {
     op: 'still',
@@ -290,8 +349,10 @@ export async function renderStill(input: VideoSpec, sceneIndex: number, opts: { 
     fonts: [...FONT_FACES],
     sceneIndex,
     ...(opts.width ? { outputWidth: opts.width } : {}),
+    ...(clipFrame ? { clipFrames: [{ scene: sceneIndex, rgba: clipFrame }] } : {}),
   };
-  const worker = new Worker(file, { workerData: data, transferList: images.map((image) => image.buffer as ArrayBuffer), stdout: true, stderr: true });
+  const transfer = [...images.map((image) => image.buffer as ArrayBuffer), ...(clipFrame ? [clipFrame.buffer as ArrayBuffer] : [])];
+  const worker = new Worker(file, { workerData: data, transferList: transfer, stdout: true, stderr: true });
   worker.stdout.resume();
   worker.stderr.resume();
   try {

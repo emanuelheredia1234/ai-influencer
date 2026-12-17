@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { getPageCtx } from '@/app/(studio)/app/_lib/ctx';
 import { formatMoney } from '@/lib/money';
-import { characterRevisionLabel, listPresenters, PRESENTER_TEMPLATES } from '@/server/creative';
+import { characterRevisionLabel, listPresenters, lookOf, PRESENTER_TEMPLATES } from '@/server/creative';
 import { getBudgetSummary } from '@/server/core';
 import { listProducts } from '@/server/evidence';
 import { ActionForm, Button, Callout, Card, EmptyState, KeyValueRows, LinkButton, MoneyField, PageHeader, Select, SubmitButton, TextField } from '@/ui';
@@ -28,7 +28,7 @@ export default async function NewCampaignPage({ searchParams }: { searchParams: 
         .slice(0, 2)
         .map((v) => ({
           value: v.id,
-          label: `${characterRevisionLabel(p.name, v.revisionNo)}${v.status === 'approved' ? ' (approved)' : ' (draft: approve before rendering)'}`,
+          label: `${characterRevisionLabel(p.name, v.revisionNo)}${v.status === 'approved' ? ' (approved)' : ' (draft: approve before rendering)'}${lookOf(v) ? `, realistic look${lookOf(v)!.provider === 'simulator' ? ' (simulated)' : ''}` : ''}`,
         })),
     ),
     ...PRESENTER_TEMPLATES.filter((t) => !presenters.some((p) => p.archetype === t.archetype)).map((t) => ({

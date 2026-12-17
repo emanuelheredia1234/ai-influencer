@@ -29,6 +29,8 @@ import {
 } from '@/server/core';
 import { findActiveGrant, getCurrentOfferVersion, listRights, requireProduct } from '@/server/evidence';
 import { generateJson } from '@/server/providers/llm';
+import { LOOK_DRAFT_KEY, LOOK_KEY, lookOf, sameFace, sameLookVoice } from './presenter-look';
+import { ensureCreativeSimulators } from './simulators';
 import {
   characterRevisionLabel,
   PRESENTER_TEMPLATES,
@@ -214,6 +216,7 @@ export async function createPresenter(
     });
   }
   const input = parsed.data;
+  assertNoLookInput(input.renderingSettings, undefined);
   const template = input.template ? templateOf(input.template) : input.archetype ? templateOf(input.archetype) : null;
   const name = input.name ?? template?.name;
   if (!name) throw new ValidationError('Give the presenter a name.', { fieldErrors: { name: ['Give the presenter a name.'] } });
@@ -298,6 +301,7 @@ export async function createPresenterVersion(
       .orderBy(desc(presenterVersions.revisionNo))
       .limit(1);
     const base = latest;
+    assertNoLookInput(input.renderingSettings, base?.renderingSettings);
     const next = {
       appearance: input.appearance ?? base?.appearance ?? '',
       voiceStyle: input.voiceStyle ?? base?.voiceStyle ?? '',
@@ -305,11 +309,16 @@ export async function createPresenterVersion(
       continuityCheck: input.continuityCheck ?? base?.continuityCheck ?? '',
       voiceMode: input.voiceMode ?? base?.voiceMode ?? 'captions_only',
       referenceAssetIds: input.referenceAssetIds ?? base?.referenceAssetIds ?? [],
-      renderingSettings: input.renderingSettings ?? base?.renderingSettings ?? {},
+      renderingSettings: input.renderingSettings ? carryLook(base?.renderingSettings, input.renderingSettings) : (base?.renderingSettings ?? {}),
     };
+    // A changed face (references, keyframes, identity of a realistic look) or voice drops its grant.
     const sameLikeness =
-      base !== undefined && base.appearance === next.appearance && JSON.stringify(base.referenceAssetIds) === JSON.stringify(next.referenceAssetIds);
-    const sameVoice = base !== undefined && base.voiceMode === next.voiceMode && base.voiceStyle === next.voiceStyle;
+      base !== undefined &&
+      base.appearance === next.appearance &&
+      JSON.stringify(base.referenceAssetIds) === JSON.stringify(next.referenceAssetIds) &&
+      sameFace(lookOf(base), lookOf(next));
+    const sameVoice =
+      base !== undefined && base.voiceMode === next.voiceMode && base.voiceStyle === next.voiceStyle && sameLookVoice(lookOf(base), lookOf(next));
     const [version] = await tx
       .insert(presenterVersions)
       .values({
@@ -332,12 +341,34 @@ export async function createPresenterVersion(
       subjectId: version!.id,
       summary:
         `Drafted ${characterRevisionLabel(presenter.name, version!.revisionNo)}.` +
-        (!sameLikeness && !presenter.isFictional ? ' The likeness changed: it needs a fresh rights review.' : '') +
+        (!sameLikeness && (!presenter.isFictional || lookOf(next) !== null) ? ' The likeness changed: it needs a fresh rights review.' : '') +
         (!sameVoice && next.voiceMode === 'licensed_voice' ? ' The voice changed: it needs a fresh rights review.' : ''),
       detail: { presenterId, revisionNo: version!.revisionNo, sameLikeness, sameVoice, note: raw.changeNote ?? null },
     });
     return version!;
   });
+}
+
+/**
+ * The realistic look is made by the look wizard only (presenter-video.ts): an edit may carry the
+ * base revision's look forward unchanged, never supply or alter one.
+ */
+function assertNoLookInput(given: Record<string, unknown> | undefined, base: Record<string, unknown> | undefined): void {
+  if (!given) return;
+  for (const key of [LOOK_KEY, LOOK_DRAFT_KEY]) {
+    if (!(key in given)) continue;
+    if (base && key in base && JSON.stringify(given[key]) === JSON.stringify(base[key])) continue;
+    throw new ValidationError('The realistic look is made with the look wizard, not in the rendering settings.');
+  }
+}
+
+/** New rendering settings keep the base revision's realistic look unless they carry it themselves. */
+function carryLook(base: Record<string, unknown> | undefined, given: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...given };
+  for (const key of [LOOK_KEY, LOOK_DRAFT_KEY]) {
+    if (!(key in out) && base && key in base) out[key] = base[key];
+  }
+  return out;
 }
 
 /* ───────────── rights and approval ───────────── */
@@ -348,8 +379,10 @@ export async function createPresenterVersion(
  * active likeness grant. Grants are accepted when recorded on the revision or made for it.
  */
 export async function presenterRights(ctx: Ctx, presenter: Presenter, version: PresenterVersion): Promise<PresenterRights> {
+  const realistic = lookOf(version) !== null;
   const needsVoiceGrant = version.voiceMode === 'licensed_voice';
-  const needsLikenessGrant = !presenter.isFictional;
+  // A realistic generated face needs the owner's likeness attestation, recorded as a grant.
+  const needsLikenessGrant = !presenter.isFictional || realistic;
   const active = needsVoiceGrant || needsLikenessGrant ? await listRights(ctx, { activeOnly: true }) : [];
   const activeIds = new Set(active.map((g) => g.id));
   const find = async (kind: 'voice' | 'likeness', recorded: string | null): Promise<string | null> => {
@@ -361,7 +394,14 @@ export async function presenterRights(ctx: Ctx, presenter: Presenter, version: P
   const likenessGrantId = needsLikenessGrant ? await find('likeness', version.likenessGrantId) : null;
   const problems: string[] = [];
   if (needsVoiceGrant && !voiceGrantId) problems.push('The licensed voice has no active rights grant. Record the voice license before approving.');
-  if (needsLikenessGrant && !likenessGrantId) problems.push("A real person's likeness needs an active rights grant before approval.");
+  if (needsLikenessGrant && !likenessGrantId) {
+    problems.push(
+      presenter.isFictional
+        ? 'The realistic look needs the likeness attestation (generated, fictional, not resembling anyone you recognize) before approval.'
+        : "A real person's likeness needs an active rights grant before approval.",
+    );
+  }
+  if (realistic && !presenter.isFictional) problems.push("A real person's likeness is not offered for generated video.");
   return { needsVoiceGrant, needsLikenessGrant, voiceGrantId, likenessGrantId, problems };
 }
 
@@ -530,6 +570,8 @@ export async function proposePresenters(ctx: Ctx, input: { productId: string; co
     existingPresenters: existing.map((p) => ({ name: p.name, archetype: p.archetype, status: p.status })),
     count,
   };
+  // Server actions run in a bundle of their own: make sure the stand-in exists in this one.
+  ensureCreativeSimulators();
   const { data } = await generateJson(ctx, {
     purpose: 'creative.presenters',
     workflow: 'creative',

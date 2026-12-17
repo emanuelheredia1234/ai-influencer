@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import type { ActionResult } from '@/server/core/actions';
 import { Button, type ButtonSize, type ButtonVariant } from './button';
 import { Callout } from './callout';
+import { cx } from './cx';
 import type { IconName } from './icon';
 
 export interface ConfirmButtonProps {
@@ -30,6 +31,12 @@ export interface ConfirmButtonProps {
   size?: ButtonSize;
   icon?: IconName;
   disabled?: boolean;
+  /**
+   * Why the button cannot be used right now (for example while the step it starts is being
+   * made). Unlike `disabled`, the button stays focusable and says why (`aria-disabled`), so a
+   * dialog that closes can give focus back to it.
+   */
+  unavailable?: string;
   className?: string;
 }
 
@@ -50,6 +57,7 @@ export function ConfirmButton({
   size,
   icon,
   disabled,
+  unavailable,
   className,
 }: ConfirmButtonProps) {
   const [open, setOpen] = useState(false);
@@ -58,6 +66,7 @@ export function ConfirmButton({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const bodyId = useId();
+  const reasonId = useId();
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -83,15 +92,23 @@ export function ConfirmButton({
         size={size}
         icon={icon}
         disabled={disabled}
-        className={className}
-        aria-haspopup="dialog"
+        className={cx(className, unavailable && 'cursor-not-allowed opacity-60')}
+        aria-haspopup={unavailable ? undefined : 'dialog'}
+        aria-disabled={unavailable ? true : undefined}
+        aria-describedby={unavailable ? reasonId : undefined}
         onClick={() => {
+          if (unavailable) return;
           setError(null);
           setOpen(true);
         }}
       >
         {children}
       </Button>
+      {unavailable ? (
+        <span id={reasonId} className="sr-only">
+          {unavailable}
+        </span>
+      ) : null}
       {open
         ? createPortal(
             <dialog

@@ -5,6 +5,8 @@ import { errorMessage, isAppError } from '@/lib/errors';
 import { enqueueJob, registerJobEndedHook, registerJobHandler, type Ctx, type Job, type JobOutcome } from '@/server/core';
 import { onOfferChanged, onPriceConflict, type OfferChange } from '@/server/evidence';
 import { runExportBuild } from './exports';
+import { onPresenterGenerationJobEnded, runPresenterGenerationJob } from './presenter-generations';
+import { runPresenterUsageJob } from './presenter-usage';
 import { runQualityCheck } from './quality';
 import { closeRenderOfEndedJob, runRenderJob, withdrawStaleRenders } from './renders';
 import { draftScript, followOfferVersion, regenerateDraft } from './scripts';
@@ -65,6 +67,15 @@ export function registerCreativeJobs(): void {
   );
   // A render whose job ended without the handler closing it (pause, worker crash) is closed and its money freed.
   registerJobEndedHook('render.run', (ctx, job) => closeRenderOfEndedJob(ctx, job));
+
+  // One external presenter generation: submit (written ahead), poll, collect, settle.
+  registerJobHandler('presenter_gen.run', async (job, run) =>
+    runPresenterGenerationJob(run.ctx, job.payload, { signal: run.signal, isCancelRequested: run.isCancelRequested, attempt: job.attempts }),
+  );
+  // Ended without finishing (a pause, a dead worker): released, resumed later, or held as unknown. Never resent.
+  registerJobEndedHook('presenter_gen.run', (ctx, job) => onPresenterGenerationJobEnded(ctx, job));
+  // Weekly: Higgsfield usage analytics against the recorded (quoted) costs; flags a gap over 5 %.
+  registerJobHandler('presenter_gen.reconcile', async (_job, run) => runPresenterUsageJob(run.ctx, { signal: run.signal }));
 
   registerJobHandler('quality.check', async (job, run) => {
     const renderId = str(job, 'renderId');

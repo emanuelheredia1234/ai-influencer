@@ -13,6 +13,7 @@ import { CREDENTIAL_PROVIDERS, describeCredential, removeCredential, saveCredent
 import { describeEmailConnection } from '@/server/providers/email';
 import { checkLlmConnection, describeLlmConnection } from '@/server/providers/llm';
 import { describePaymentsConnection } from '@/server/providers/payments';
+import { describePresenterVideoConnection } from '@/server/providers/presenter-video';
 import { describePublishingConnection } from '@/server/providers/publishing';
 import type { ConnectionMode, ConnectionStatus } from '@/server/providers/types';
 import { describeVideoConnection } from '@/server/providers/video';
@@ -55,6 +56,9 @@ const CREDENTIAL_CONNECTION: Record<CredentialProvider, ConnectionRow['key']> = 
   anthropic: 'llm',
   gemini: 'llm',
   resend: 'email',
+  xai: 'presenter_video',
+  higgsfield: 'presenter_video',
+  higgsfield_webhook: 'presenter_video',
 };
 
 function row(role: string, status: ConnectionStatus, canValidate = false): ConnectionRow {
@@ -155,6 +159,7 @@ export async function connectionsOverview(ctx: Ctx): Promise<ConnectionsOverview
   const providers: ConnectionRow[] = [
     row('Model', await describeLlmConnection(ctx), true),
     row('Video', await describeVideoConnection()),
+    row('AI presenter', await describePresenterVideoConnection(ctx)),
     row('Payments', await describePaymentsConnection(ctx)),
     row('Publishing', await describePublishingConnection(ctx, { check: false }), true),
     row('Email', await describeEmailConnection(ctx)),

@@ -16,6 +16,9 @@ for (const key of [
   'GEMINI_API_KEY',
   'RESEND_API_KEY',
   'LLM_PROVIDER',
+  'XAI_API_KEY',
+  'HIGGSFIELD_API_KEY',
+  'HIGGSFIELD_WEBHOOK_SECRET',
 ]) {
   delete process.env[key];
 }

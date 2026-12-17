@@ -219,8 +219,9 @@ export const renders = pgTable(
       .references(() => creatives.id, { onDelete: 'cascade' }),
     scriptRevisionId: text('script_revision_id').notNull(),
     jobId: text('job_id'),
+    /** `preparing`: generated presenter clips are being made; composition starts when all are in. */
     status: text('status')
-      .$type<'queued' | 'rendering' | 'succeeded' | 'failed' | 'cancelled' | 'blocked' | 'rejected'>()
+      .$type<'preparing' | 'queued' | 'rendering' | 'succeeded' | 'failed' | 'cancelled' | 'blocked' | 'rejected'>()
       .notNull()
       .default('queued'),
     provider: text('provider').notNull().default('ffmpeg-local'),
@@ -246,6 +247,86 @@ export const renders = pgTable(
   },
   (t) => [index('renders_creative_idx').on(t.workspaceId, t.creativeId)],
 );
+
+/** The provider operations plus `voice_line` (speech in the presenter's preset voice). */
+export type PresenterGenerationOperation =
+  | 'portrait_candidates'
+  | 'identity_sheet'
+  | 'portrait_set'
+  | 'reference_view'
+  | 'identity_training'
+  | 'clip'
+  | 'voice_line';
+
+/**
+ * One request to an outside presenter video service (presenter-video design §5.1): identity
+ * stills, Soul ID training, talking clips and spoken lines. Written ahead of every paid call
+ * (`submitting` is committed before anything is sent); one cost reservation per row. A
+ * succeeded row is reused by its `outputKey` (the clip key for clips) at no cost.
+ */
+export const presenterGenerations = pgTable(
+  'presenter_generations',
+  {
+    id: pk(),
+    workspaceId: workspaceId(),
+    presenterId: text('presenter_id').notNull(),
+    presenterVersionId: text('presenter_version_id').notNull(),
+    provider: text('provider').$type<'xai' | 'higgsfield' | 'simulator' | 'xai_tts'>().notNull(),
+    operation: text('operation').$type<PresenterGenerationOperation>().notNull(),
+    /** What the output is for: candidates, side, keyframe, portrait_set, training, voice_sample, voice_line, clip. */
+    purpose: text('purpose').notNull(),
+    scriptRevisionId: text('script_revision_id'),
+    sceneId: text('scene_id'),
+    /** The render that asked for it first (clips). Later renders reuse it through `outputKey`. */
+    renderId: text('render_id'),
+    /** What the output is: the clip key for clips, `<versionId>:<step>…` for identity work. */
+    outputKey: text('output_key').notNull(),
+    attemptNo: integer('attempt_no').notNull(),
+    /** Sent as Idempotency-Key where the provider supports it; our own dedupe key everywhere. */
+    idempotencyKey: text('idempotency_key').notNull(),
+    settingsHash: text('settings_hash').notNull(),
+    /** What was asked, without bytes (media as `{ assetId, sha256 }`): every attempt rebuilds the operation from it. */
+    opSpec: jsonb('op_spec').$type<Record<string, unknown>>().notNull(),
+    /** sha256 of the stored request (path, query, body with media stand-ins). Empty until written ahead. */
+    requestHash: text('request_hash').notNull().default(''),
+    /** The exact request as sent, inline media replaced by `{ assetId, sha256 }`; never a secret. */
+    requestBody: jsonb('request_body').$type<Record<string, unknown>>().notNull().default({}),
+    status: text('status')
+      .$type<'reserved' | 'submitting' | 'submitted' | 'succeeded' | 'failed' | 'moderated' | 'cancelled' | 'unknown' | 'expired'>()
+      .notNull()
+      .default('reserved'),
+    providerRequestId: text('provider_request_id'),
+    /** Provider facts (model, correlation id, expiry), the quote used for settlement, webhook ids seen. */
+    providerMeta: jsonb('provider_meta').$type<Record<string, unknown>>().notNull().default({}),
+    costReservationId: text('cost_reservation_id'),
+    quotedMinor: integer('quoted_minor').notNull(),
+    quoteBasis: text('quote_basis').notNull(),
+    actualMinor: integer('actual_minor'),
+    costBasis: text('cost_basis').$type<'billed' | 'quoted' | 'modeled' | 'unbilled_estimate'>(),
+    billedMicroUsd: integer('billed_micro_usd'),
+    outputAssetIds: jsonb('output_asset_ids').$type<string[]>().notNull().default([]),
+    /** Clip frames at 10, 50 and 90 % (continuity review). */
+    stillAssetIds: jsonb('still_asset_ids').$type<string[]>().notNull().default([]),
+    error: text('error'),
+    submitStartedAt: ts('submit_started_at'),
+    submittedAt: ts('submitted_at'),
+    finishedAt: ts('finished_at'),
+    deadlineAt: ts('deadline_at'),
+    /** The job that currently drives it (a resumed generation gets a new job). */
+    jobId: text('job_id'),
+    createdBy: text('created_by').notNull(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex('pgen_idem_uq').on(t.workspaceId, t.provider, t.idempotencyKey),
+    uniqueIndex('pgen_attempt_uq').on(t.workspaceId, t.outputKey, t.attemptNo),
+    index('pgen_request_idx').on(t.provider, t.providerRequestId),
+    index('pgen_version_idx').on(t.workspaceId, t.presenterVersionId),
+  ],
+);
+
+export type PresenterGenerationStatus = (typeof presenterGenerations.$inferSelect)['status'];
 
 /** Independent quality review of a render (REQUIREMENTS C4, W1 Quality). */
 export const qualityReviews = pgTable(

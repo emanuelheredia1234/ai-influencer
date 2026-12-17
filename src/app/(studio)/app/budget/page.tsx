@@ -28,6 +28,14 @@ import { approveBudgetAction } from './actions';
 
 export const metadata: Metadata = { title: 'Budget' };
 
+/** How a settled realistic presenter cost is known (presenter-video design §12). */
+const COST_BASIS_WORD: Record<NonNullable<ReservationView['costBasis']>, string> = {
+  billed: 'Billed',
+  quoted: 'Quoted',
+  modeled: 'Modeled',
+  unbilled_estimate: 'Unbilled estimate',
+};
+
 function ApproveForm({
   period,
   label,
@@ -153,6 +161,11 @@ export default async function BudgetPage({ searchParams }: { searchParams: Promi
     { key: 'status', header: 'Status', cell: (r) => <StatusChip status={r.status} /> },
     { key: 'max', header: 'Reserved up to', numeric: true, cell: (r) => <Money minor={r.estimateMaxMinor} currency={c} /> },
     { key: 'actual', header: 'Actual', numeric: true, cell: (r) => (r.actualMinor === null ? null : <Money minor={r.actualMinor} currency={c} />) },
+    {
+      key: 'basis',
+      header: 'Known as',
+      cell: (r) => (r.costBasis ? COST_BASIS_WORD[r.costBasis] : null),
+    },
     { key: 'committed', header: 'Holds now', numeric: true, cell: (r) => <Money minor={r.committedMinor} currency={c} /> },
     { key: 'when', header: 'Reserved', cell: (r) => <Timestamp at={r.createdAt} timeZone={tz} /> },
   ];
@@ -242,6 +255,26 @@ export default async function BudgetPage({ searchParams }: { searchParams: Promi
             ))}
           </ul>
         </Card>
+
+        {view.presenterCosts.length > 0 ? (
+          <Card title="Realistic presenter costs" eyebrow="Settled this month, by how each amount is known">
+            <KeyValueRows
+              rows={view.presenterCosts.map((line) => ({
+                label: line.title,
+                value: (
+                  <>
+                    <Money minor={line.amountMinor} currency={c} />{' '}
+                    <span className="text-sm text-slate">
+                      ({line.count} {line.count === 1 ? 'step' : 'steps'})
+                    </span>
+                  </>
+                ),
+                hint: line.note,
+              }))}
+            />
+            <p className="mt-3 text-sm leading-5 text-slate">Part of production. Each step was quoted and reserved before it was sent.</p>
+          </Card>
+        ) : null}
 
         <div className="grid gap-4 lg:grid-cols-2">
           <Card title="What the limit covers">

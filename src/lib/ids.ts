@@ -30,6 +30,7 @@ export const ID_PREFIX = {
   creative: 'crv',
   scriptRevision: 'scr',
   render: 'rnd',
+  presenterGeneration: 'pgen',
   qualityReview: 'qr',
   publication: 'pub',
   platformMetric: 'pm',

@@ -9,8 +9,10 @@ import { BlockedError, NotFoundError } from '@/lib/errors';
 import { readAsset, type Ctx } from '@/server/core';
 import { getOfferVersion, getProduct, priceLabel } from '@/server/evidence';
 import { specFromStoryboard, type VideoSpec } from '@/server/providers/video';
+import { lookOf } from './presenter-look';
+import { applyStills, presenterMediaFor, soundtrackFor, storyboardForMedia } from './presenter-media';
 import { getPresenterVersion } from './presenters';
-import { FICTIONAL_BADGE, type Campaign, type Creative, type ScriptRevision } from './types';
+import { FICTIONAL_BADGE, type Campaign, type Creative, type PresenterVersion, type Render, type ScriptRevision } from './types';
 
 export interface RevisionSpec {
   spec: VideoSpec;
@@ -19,12 +21,23 @@ export interface RevisionSpec {
   productName: string;
   /** Asset ids whose images were missing or not public (placeholder mode only). */
   missing: string[];
+  /** The presenter revision of the creative, when it has one. */
+  presenterVersion: PresenterVersion | null;
+  /** True when a presenter clip of this render came from the simulator (never published). */
+  presenterSimulated: boolean;
+  /** Notes about the sound (a clip without sound, words cut at a scene's end). */
+  warnings: string[];
 }
 
+/**
+ * The spec of a revision. With `render`, the video as that render composes it: its presenter
+ * clips as scene backgrounds and the soundtrack (presenter voice, voice-over lines). A revision
+ * without presenter clips or spoken lines gives exactly the spec it always did.
+ */
 export async function specForRevision(
   ctx: Ctx,
   revision: ScriptRevision,
-  opts: { missingImages?: 'error' | 'placeholder'; purpose?: string } = {},
+  opts: { missingImages?: 'error' | 'placeholder'; purpose?: string; render?: Pick<Render, 'settings'> } = {},
 ): Promise<RevisionSpec> {
   const [row] = await ctx.db((tx) =>
     tx
@@ -63,7 +76,9 @@ export async function specForRevision(
 
   const showPrice = offer && !offer.priceCopySuppressed && offer.priceMinor !== null;
   const crossfade = pv?.version.renderingSettings.crossfadeMs;
-  const spec = specFromStoryboard(revision.storyboard, {
+  // Outside any transaction: clip files are read here, and the soundtrack may decode clip sound.
+  const media = opts.render ? await presenterMediaFor(ctx, opts.render) : null;
+  const built = specFromStoryboard(storyboardForMedia(revision.storyboard, media), {
     disclosureLabel: revision.disclosureText,
     productName: product?.name ?? offer?.title ?? undefined,
     presenter: pv ? { name: pv.presenter.name, badge: FICTIONAL_BADGE } : undefined,
@@ -75,6 +90,24 @@ export async function specForRevision(
       note: 'Link in the post',
     },
     ...(typeof crossfade === 'number' && Number.isInteger(crossfade) && crossfade >= 0 && crossfade <= 2000 ? { crossfadeMs: crossfade } : {}),
+    ...(media && media.clips.size > 0 ? { clips: media.clips } : {}),
   });
-  return { spec, creative: row.creative, campaign: row.campaign, productName: product?.name ?? '', missing };
+  let spec = applyStills(built, media);
+  const warnings: string[] = [];
+  const speaks = Boolean(media) || revision.storyboard.some((s) => s.voiceLine);
+  if (opts.render && speaks) {
+    const sound = await soundtrackFor(ctx, spec, revision, media, pv ? lookOf(pv.version) : null);
+    warnings.push(...sound.warnings);
+    if (sound.audio) spec = { ...spec, audio: sound.audio };
+  }
+  return {
+    spec,
+    creative: row.creative,
+    campaign: row.campaign,
+    productName: product?.name ?? '',
+    missing,
+    presenterVersion: pv?.version ?? null,
+    presenterSimulated: media?.simulated ?? false,
+    warnings,
+  };
 }

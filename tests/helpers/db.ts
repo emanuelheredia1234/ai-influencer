@@ -37,8 +37,21 @@ export function useTestDb(opts: { postgres?: boolean } = {}): { engine: () => En
       const { Client } = await import('pg');
       const admin = new Client({ connectionString: adminUrl });
       await admin.connect();
-      await admin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-      await admin.end();
+      try {
+        // FORCE cannot end a backend the test role does not own (an autovacuum worker that
+        // happens to be on the throwaway database): wait for it to finish and try again.
+        for (let attempt = 1; ; attempt++) {
+          try {
+            await admin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+            break;
+          } catch (error) {
+            if ((error as { code?: string }).code !== '42501' || attempt >= 20) throw error;
+            await new Promise((resolve) => setTimeout(resolve, 250));
+          }
+        }
+      } finally {
+        await admin.end();
+      }
     }
   });
 

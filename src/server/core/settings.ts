@@ -1,7 +1,7 @@
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { workspaces } from '@/db/schema';
-import type { WorkspaceSettings } from '@/db/types';
+import type { PresenterVideoSettings, WorkspaceSettings } from '@/db/types';
 import { NotFoundError, ValidationError } from '@/lib/errors';
 import { logActivity } from './activity';
 import { requireRole, resolveWorkspaceSettings, type Ctx } from './context';
@@ -65,9 +65,40 @@ const settingsPatchSchema = z
       })
       .partial()
       .strict(),
+    presenterVideo: z
+      .object({
+        maxAttemptsPerShot: z.number().int().min(1).max(10),
+        deleteProviderCopies: z.boolean(),
+        localRenderCostMinor: minor,
+        /** Units of the workspace currency per US dollar. Null clears it. */
+        usdRate: z.number().finite().gt(0).max(1_000_000).nullable(),
+      })
+      .partial()
+      .strict(),
   })
   .partial()
   .strict();
+
+/** Defaults for the realistic presenter settings (presenter-video design §13). */
+export const DEFAULT_PRESENTER_VIDEO_SETTINGS: PresenterVideoSettings = {
+  maxAttemptsPerShot: 2,
+  deleteProviderCopies: true,
+  localRenderCostMinor: 0,
+  usdRate: null,
+};
+
+/** The workspace's presenter video settings with defaults for anything not set. */
+export function resolvePresenterVideoSettings(settings: Pick<WorkspaceSettings, 'presenterVideo'>): PresenterVideoSettings {
+  const stored = settings.presenterVideo ?? {};
+  const pick = <K extends keyof PresenterVideoSettings>(key: K, valid: (v: unknown) => boolean): PresenterVideoSettings[K] =>
+    (valid(stored[key]) ? stored[key] : DEFAULT_PRESENTER_VIDEO_SETTINGS[key]) as PresenterVideoSettings[K];
+  return {
+    maxAttemptsPerShot: pick('maxAttemptsPerShot', (v) => Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 10),
+    deleteProviderCopies: pick('deleteProviderCopies', (v) => typeof v === 'boolean'),
+    localRenderCostMinor: pick('localRenderCostMinor', (v) => Number.isSafeInteger(v) && (v as number) >= 0),
+    usdRate: pick('usdRate', (v) => v === null || (typeof v === 'number' && Number.isFinite(v) && v > 0)),
+  };
+}
 
 export type SettingsPatch = z.input<typeof settingsPatchSchema>;
 
@@ -114,6 +145,7 @@ export async function updateSettings(ctx: Ctx, patch: SettingsPatch): Promise<Wo
       ...change,
       retention: { ...current.retention, ...change.retention },
       disclosure: { ...current.disclosure, ...change.disclosure },
+      ...(change.presenterVideo ? { presenterVideo: { ...current.presenterVideo, ...change.presenterVideo } } : {}),
     };
     if (next.sharedToolsMinorPerMonth > next.monthlyCapMinor) {
       throw new ValidationError('Shared tools cannot exceed the monthly limit.');

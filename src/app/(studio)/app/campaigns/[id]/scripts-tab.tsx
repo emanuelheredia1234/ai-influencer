@@ -1,7 +1,19 @@
+import type { ReactNode } from 'react';
 import { formatMoney } from '@/lib/money';
-import { activeHolds, getValidApproval, type Ctx } from '@/server/core';
-import { diffLines, listScriptRevisions, scriptGateProblems, type CampaignDetail, type CreativeSummary, type ScriptRevision } from '@/server/creative';
+import { activeHolds, getValidApproval, resolvePresenterVideoSettings, type Ctx } from '@/server/core';
+import {
+  diffLines,
+  listScriptRevisions,
+  previewPresenterRender,
+  scriptGateProblems,
+  type CampaignDetail,
+  type CreativeSummary,
+  type PresenterRenderPreview,
+  type ScriptRevision,
+} from '@/server/creative';
 import { ActionForm, Callout, Card, Chip, ConfirmButton, EmptyState, KeyValueRows, StatusChip, SubmitButton, TextArea, TextField, Timestamp, cx } from '@/ui';
+import { directionText } from '../../presenters/_parts/labels';
+import { AudioPlayer } from '../../presenters/_parts/media';
 import { approveScriptAction, editScriptAction, rejectScriptAction, requestDraftAction, requestRenderAction } from '../actions';
 import { seconds } from '../_lib';
 import { CreativePicker } from './creative-picker';
@@ -11,7 +23,35 @@ function fmt(ms: number): string {
   return Number.isInteger(s) ? String(s) : s.toFixed(1);
 }
 
-function Storyboard({ revision }: { revision: ScriptRevision }) {
+/** The render's confirmation: what it reserves, with the presenter shots quoted one by one. */
+function renderBody(ctx: Ctx, preview: PresenterRenderPreview | null): ReactNode {
+  const currency = ctx.workspace.settings.currency;
+  const clipCost = ctx.workspace.settings.assumedClipCostMinor;
+  if (!preview) {
+    return `Up to ${formatMoney(clipCost, currency)} is reserved from this month's budget before the render starts; the actual cost is kept even if it fails. If the budget cannot cover it, the render waits on hold and nothing is spent.`;
+  }
+  const composition = resolvePresenterVideoSettings(ctx.workspace.settings).localRenderCostMinor;
+  const fresh = preview.newClips.length;
+  return (
+    <>
+      <p>
+        {preview.shots} generated presenter {preview.shots === 1 ? 'shot' : 'shots'}
+        {preview.providerLabel ? ` (${preview.providerLabel}${preview.simulated ? ', simulated: nothing is paid' : ''})` : ''}: {preview.reused} reused at no cost, {fresh} new
+        {fresh > 0 ? (
+          <>
+            , reserved first: up to <strong className="num text-ink">{formatMoney(preview.newClipsMinor, currency)}</strong>
+          </>
+        ) : null}
+        . Composing the video here: up to {formatMoney(composition, currency)}.
+      </p>
+      {preview.newClips[0] ? <p className="mt-2 text-sm leading-5">{preview.newClips[0].basis}</p> : null}
+      {preview.problem ? <p className="mt-2 text-sm font-medium leading-5 text-held">{preview.problem}</p> : null}
+      <p className="mt-2 text-sm leading-5">If the budget cannot cover a step, the render waits on hold. Clips already made stay paid and are reused by the next attempt.</p>
+    </>
+  );
+}
+
+function Storyboard({ revision, canListen }: { revision: ScriptRevision; canListen: boolean }) {
   return (
     <ol className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4" aria-label="Storyboard scenes">
       {revision.storyboard.map((scene, i) => (
@@ -29,8 +69,24 @@ function Storyboard({ revision }: { revision: ScriptRevision }) {
             {fmt(scene.startMs)}–{fmt(scene.endMs)} s{scene.visual.page ? ` · page ${scene.visual.page}` : ''}
             {scene.showsPrice ? ' · states price' : ''}
           </p>
+          {scene.visual.kind === 'presenter_shot' ? (
+            <p className="flex flex-col items-start gap-1">
+              <Chip tone="review">Presenter shot</Chip>
+              <span className="text-xs text-slate">{directionText(scene.visual.presenter)}</span>
+            </p>
+          ) : scene.visual.kind === 'presenter_card' ? (
+            <p>
+              <Chip tone="neutral">Name card</Chip>
+            </p>
+          ) : null}
           <p className="text-sm text-slate">{scene.onScreen}</p>
           <p className="text-sm font-medium text-ink">“{scene.line}”</p>
+          {scene.voiceLine ? (
+            <div className="space-y-1">
+              <p className="text-xs text-slate">Spoken in the presenter&rsquo;s voice ({fmt(scene.voiceLine.durationMs)} s), approved with the script:</p>
+              <AudioPlayer assetId={scene.voiceLine.assetId} label={`Spoken line of scene ${i + 1}`} canOpen={canListen} />
+            </div>
+          ) : null}
           {scene.claimIds.length ? <p className="text-xs text-slate">Relies on {scene.claimIds.length === 1 ? 'one approved claim' : `${scene.claimIds.length} approved claims`}.</p> : null}
         </li>
       ))}
@@ -64,7 +120,9 @@ export async function ScriptsTab({ ctx, campaign, creative }: { ctx: Ctx; campai
   const holds = current ? await activeHolds(ctx, 'script_revision', current.id) : [];
   const approval = current ? await getValidApproval(ctx, 'script_revision', current.id, current.contentHash) : null;
   const problems = current && current.status !== 'superseded' && current.status !== 'rejected' && !approval ? await scriptGateProblems(ctx, current) : [];
-  const clipCost = ctx.workspace.settings.assumedClipCostMinor;
+  // Generated presenter shots are quoted before the render is confirmed (nothing is reserved here).
+  const preview = canEdit && approval && current ? await previewPresenterRender(ctx, current.id) : null;
+  const speaks = Boolean(current?.storyboard.some((s) => s.voiceLine));
 
   return (
     <div className="space-y-4">
@@ -140,7 +198,7 @@ export async function ScriptsTab({ ctx, campaign, creative }: { ctx: Ctx; campai
                 <ConfirmButton
                   action={requestRenderAction.bind(null, campaign.id, current.id)}
                   title={`Render ${creative.code} revision ${current.revisionNo}?`}
-                  body={`Up to ${formatMoney(clipCost, ctx.workspace.settings.currency)} is reserved from this month's budget before the render starts; the actual cost is kept even if it fails. If the budget cannot cover it, the render waits on hold and nothing is spent.`}
+                  body={renderBody(ctx, preview)}
                   confirmLabel="Reserve and render"
                   confirmVariant="primary"
                   variant="primary"
@@ -175,7 +233,7 @@ export async function ScriptsTab({ ctx, campaign, creative }: { ctx: Ctx; campai
           </Card>
 
           <Card title="Storyboard">
-            <Storyboard revision={current} />
+            <Storyboard revision={current} canListen={canEdit} />
           </Card>
 
           <Card title="Caption copy">
@@ -192,6 +250,11 @@ export async function ScriptsTab({ ctx, campaign, creative }: { ctx: Ctx; campai
             <Card title="Edit as a new revision">
               <details>
                 <summary className="min-h-11 cursor-pointer py-2 text-sm text-violet">Open the editor</summary>
+                {speaks ? (
+                  <p className="mt-2 text-sm text-slate">
+                    Lines are spoken in the presenter&rsquo;s voice. A changed line is spoken again when you save (a fraction of a cent, quoted and reserved first); an unchanged one keeps its audio.
+                  </p>
+                ) : null}
                 <ActionForm action={editScriptAction} successMessage="Saved as a new revision. It needs a fresh approval." className="mt-3 flex flex-col gap-4">
                   <input type="hidden" name="campaignId" value={campaign.id} />
                   <input type="hidden" name="revisionId" value={current.id} />
