@@ -10,6 +10,15 @@ import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 const root = path.resolve(__dirname, '..');
+
+// Production has applied 0001 (December 2026). Regenerating it would make every deployed
+// database refuse to start, so this now needs an explicit opt-in for a brand-new project.
+if (process.env.ALLOW_REGENERATE_INIT !== '1') {
+  console.error('migrations/0001_init.sql is already applied in production and must not change.');
+  console.error('Add a new numbered migration (for example migrations/0003_<name>.sql) by hand instead.');
+  console.error('Run "npx drizzle-kit export --config drizzle.config.ts" to see the full DDL for reference.');
+  process.exit(1);
+}
 const ddl = execFileSync('npx', ['drizzle-kit', 'export', '--config', 'drizzle.config.ts'], {
   cwd: root,
   encoding: 'utf8',

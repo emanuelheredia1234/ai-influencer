@@ -97,7 +97,7 @@ in its own temporary database. Details in [docs/SETUP.md](docs/SETUP.md).
 | `npm test` / `npm run test:watch` | Vitest |
 | `npm run test:e2e` | Playwright end-to-end specs (`tests/e2e`) |
 | `npm run db:migrate` | Apply migrations (the app also does this on first database use) |
-| `npm run db:generate` | Generate a migration from `src/db/schema` |
+| `npm run db:generate` | Regenerate `0001_init.sql` (new projects only; production has applied it, so add a new numbered migration by hand) |
 | `npm run db:seed` | Create the demo workspaces if missing |
 | `npm run worker` | Run the job worker as its own process (instead of inside the web process) |
 | `npm run check` | Typecheck, lint and test |
